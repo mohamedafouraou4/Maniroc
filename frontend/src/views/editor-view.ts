@@ -1,0 +1,1530 @@
+// Video-editor workspace: top bar, slides panel, stage with transport, inspector,
+// and a multi-track timeline with an audio track. Dark Spectrum 2 theme, as in
+// Adobe's video tools (the rest of the app uses IBM Carbon). Loaded on demand.
+import '@spectrum-web-components/theme/sp-theme.js';
+import '@spectrum-web-components/theme/spectrum-two/theme-dark.js';
+import '@spectrum-web-components/theme/spectrum-two/scale-medium.js';
+import '@spectrum-web-components/action-button/sp-action-button.js';
+import '@spectrum-web-components/action-group/sp-action-group.js';
+import '@spectrum-web-components/badge/sp-badge.js';
+import '@spectrum-web-components/button/sp-button.js';
+import '@spectrum-web-components/divider/sp-divider.js';
+import '@spectrum-web-components/field-label/sp-field-label.js';
+import '@spectrum-web-components/help-text/sp-help-text.js';
+import '@spectrum-web-components/link/sp-link.js';
+import '@spectrum-web-components/menu/sp-menu-item.js';
+import '@spectrum-web-components/number-field/sp-number-field.js';
+import '@spectrum-web-components/picker/sp-picker.js';
+import '@spectrum-web-components/progress-circle/sp-progress-circle.js';
+import '@spectrum-web-components/textfield/sp-textfield.js';
+import '@spectrum-web-components/toast/sp-toast.js';
+import '@spectrum-web-components/menu/sp-menu-group.js';
+import '@spectrum-web-components/slider/sp-slider.js';
+import '@spectrum-web-components/swatch/sp-swatch-group.js';
+import '@spectrum-web-components/swatch/sp-swatch.js';
+import '@spectrum-web-components/tooltip/sp-tooltip.js';
+import '@spectrum-web-components/icons-workflow/icons/sp-icon-add.js';
+import '@spectrum-web-components/icons-workflow/icons/sp-icon-chevron-down.js';
+import '@spectrum-web-components/icons-workflow/icons/sp-icon-chevron-left.js';
+import '@spectrum-web-components/icons-workflow/icons/sp-icon-chevron-up.js';
+import '@spectrum-web-components/icons-workflow/icons/sp-icon-delete.js';
+import '@spectrum-web-components/icons-workflow/icons/sp-icon-download.js';
+import '@spectrum-web-components/icons-workflow/icons/sp-icon-duplicate.js';
+import '@spectrum-web-components/icons-workflow/icons/sp-icon-export.js';
+import '@spectrum-web-components/icons-workflow/icons/sp-icon-function.js';
+import '@spectrum-web-components/icons-workflow/icons/sp-icon-import.js';
+import '@spectrum-web-components/icons-workflow/icons/sp-icon-microphone.js';
+import '@spectrum-web-components/icons-workflow/icons/sp-icon-pause.js';
+import '@spectrum-web-components/icons-workflow/icons/sp-icon-play.js';
+import '@spectrum-web-components/icons-workflow/icons/sp-icon-redo.js';
+import '@spectrum-web-components/icons-workflow/icons/sp-icon-step-backward.js';
+import '@spectrum-web-components/icons-workflow/icons/sp-icon-stop.js';
+import '@spectrum-web-components/icons-workflow/icons/sp-icon-text-add.js';
+import '@spectrum-web-components/icons-workflow/icons/sp-icon-undo.js';
+import '@spectrum-web-components/icons-workflow/icons/sp-icon-zoom-in.js';
+import '@spectrum-web-components/icons-workflow/icons/sp-icon-zoom-out.js';
+import '../editor/inspector';
+import '../editor/stage';
+import '../editor/timeline';
+
+import { css, html, LitElement, nothing, type TemplateResult } from 'lit';
+import {
+  api,
+  ApiError,
+  type Asset,
+  type LatexError,
+  type Project,
+  type ProjectDocument,
+  type RenderJob,
+  type Resolution,
+  type Slide,
+  type User,
+  type Visibility,
+} from '../api';
+import type { DocEdit } from '../editor/inspector';
+import { History } from '../editor/history';
+import {
+  clampClipDuration,
+  clampClipStart,
+  clampDuration,
+  clampStart,
+  clampTrim,
+  EFFECTS,
+  fitDuration,
+  formatTime,
+  MAX_AUDIO_CLIPS,
+  MAX_SLIDE_SECONDS,
+  newClip,
+  newItem,
+  newMath,
+  newSlide,
+  newText,
+  randomSlideId,
+  slideLength,
+} from '../editor/model';
+import type { Selection } from '../editor/timeline';
+import { t, type MessageKey } from '../i18n';
+import { errorMessage, toast, type ToastVariant } from '../notify';
+
+const SAVE_DELAY_MS = 800;
+const CHECK_DELAY_MS = 300;
+const POLL_MS = 1000;
+const MAX_OBJECTS = 50;
+const MAX_ITEMS = 200;
+const MAX_SLIDES = 100;
+const ZOOMS = [20, 40, 60, 80, 120, 160, 240, 320];
+const EXPORT_POLL_MS = 1500;
+const MAX_UPLOAD_BYTES = 50 * 1024 * 1024; // the server's default limit (MANIROC_MAX_UPLOAD_MB)
+const AUDIO_DRIFT_S = 0.3;
+
+type SaveState = 'idle' | 'saving' | 'saved' | 'error' | 'stale' | 'invalid';
+type View = 'instant' | 'video';
+
+/** What a render was made from, to tell when the video no longer matches the slide (audio is not rendered). */
+function signature(doc: ProjectDocument, slide: Slide): string {
+  return JSON.stringify([slide.objects, slide.timeline, slide.duration, doc.settings.background, doc.settings.aspect]);
+}
+
+function isActive(job: RenderJob | null | undefined): boolean {
+  return !!job && (job.status === 'queued' || job.status === 'running');
+}
+
+interface EditorToast {
+  id: number;
+  message: string;
+  variant: ToastVariant;
+}
+
+function isTyping(e: KeyboardEvent): boolean {
+  return e.composedPath().some((el) => {
+    const tag = (el as HTMLElement).tagName?.toLowerCase();
+    return tag === 'input' || tag === 'textarea' || tag === 'sp-textfield' || tag === 'sp-number-field' || tag === 'sp-picker';
+  });
+}
+
+export class EditorView extends LitElement {
+  static properties = {
+    projectId: { type: String },
+    user: { attribute: false },
+    project: { state: true },
+    doc: { state: true },
+    slideIndex: { state: true },
+    selection: { state: true },
+    time: { state: true },
+    playing: { state: true },
+    zoom: { state: true },
+    view: { state: true },
+    saveState: { state: true },
+    latexErrors: { state: true },
+    jobs: { state: true },
+    renderedFrom: { state: true },
+    errorOpen: { state: true },
+    loadError: { state: true },
+    assets: { state: true },
+    uploading: { state: true },
+    recording: { state: true },
+    recordElapsed: { state: true },
+    exportJob: { state: true },
+    exportRes: { state: true },
+    toasts: { state: true },
+  };
+  declare projectId: string;
+  declare user: User;
+  declare project: Project | null;
+  declare doc: ProjectDocument | null;
+  declare slideIndex: number;
+  declare selection: Selection;
+  declare time: number;
+  declare playing: boolean;
+  declare zoom: number;
+  declare view: View;
+  declare saveState: SaveState;
+  /** Keyed by `${slideId}:${objectId}` (object ids are only unique within a slide). */
+  declare latexErrors: Record<string, LatexError[]>;
+  /** Latest render job per slide id. */
+  declare jobs: Record<string, RenderJob>;
+  declare renderedFrom: Record<string, string>;
+  declare errorOpen: boolean;
+  declare loadError: string;
+  declare assets: Asset[];
+  declare uploading: boolean;
+  declare recording: boolean;
+  declare recordElapsed: number;
+  declare exportJob: RenderJob | null;
+  declare exportRes: Resolution;
+  declare toasts: EditorToast[];
+
+  private history = new History<ProjectDocument>();
+  private saveTimer?: number;
+  private checkTimers = new Map<string, number>();
+  private pollTimers = new Map<string, number>();
+  private saving: Promise<void> | null = null;
+  private dirty = false;
+  private raf = 0;
+  private lastFrame = 0;
+  /** One <audio> per clip id, playing in step with the playhead. */
+  private players = new Map<string, HTMLAudioElement>();
+  private starting = new Set<string>();
+  private recorder: MediaRecorder | null = null;
+  private recordTimer?: number;
+  private exportTimer?: number;
+  private nextToast = 1;
+
+  static styles = css`
+    :host {
+      display: block;
+      height: 100vh;
+    }
+    sp-theme {
+      height: 100%;
+      display: grid;
+      grid-template-columns: 220px minmax(0, 1fr) 300px;
+      grid-template-rows: auto minmax(0, 1fr) auto minmax(170px, 34vh);
+      grid-template-areas:
+        'top top top'
+        'slides stage inspector'
+        'tools tools tools'
+        'timeline timeline timeline';
+      background: var(--spectrum-background-base-color);
+      color: var(--spectrum-gray-800);
+      font-family: var(--spectrum-sans-font-family-stack);
+      --spectrum-sans-font-family-stack: adobe-clean, 'Source Sans Pro', -apple-system, BlinkMacSystemFont, 'Segoe UI',
+        Roboto, Ubuntu, sans-serif;
+      overflow: hidden;
+    }
+    .center {
+      grid-column: 1 / -1;
+      grid-row: 1 / -1;
+      display: grid;
+      place-items: center;
+      align-content: center;
+      gap: var(--spectrum-spacing-300);
+    }
+
+    /* top bar */
+    .top {
+      grid-area: top;
+      display: flex;
+      align-items: center;
+      gap: var(--spectrum-spacing-200);
+      padding: var(--spectrum-spacing-100) var(--spectrum-spacing-300);
+      background: var(--spectrum-background-layer-1-color);
+      border-block-end: 1px solid var(--spectrum-gray-200);
+      min-height: 48px;
+    }
+    .top .title {
+      width: min(320px, 30vw);
+    }
+    .top h1 {
+      margin: 0;
+      font-size: var(--spectrum-heading-size-xs, 16px);
+      color: var(--spectrum-gray-900);
+    }
+    .spacer {
+      flex: 1;
+    }
+    .muted {
+      color: var(--spectrum-gray-600);
+      font-size: var(--spectrum-font-size-75, 12px);
+    }
+    .error {
+      color: var(--spectrum-negative-visual-color);
+      font-size: var(--spectrum-font-size-75, 12px);
+    }
+    .status {
+      display: flex;
+      align-items: center;
+      gap: var(--spectrum-spacing-100);
+    }
+
+    /* panels */
+    .slides,
+    .inspector {
+      background: var(--spectrum-background-layer-1-color);
+      min-height: 0;
+      overflow: auto;
+    }
+    .slides {
+      grid-area: slides;
+      border-inline-end: 1px solid var(--spectrum-gray-200);
+      display: flex;
+      flex-direction: column;
+    }
+    .inspector {
+      grid-area: inspector;
+      border-inline-start: 1px solid var(--spectrum-gray-200);
+    }
+    .panel-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: var(--spectrum-spacing-100) var(--spectrum-spacing-200) var(--spectrum-spacing-100) var(--spectrum-spacing-300);
+      font-weight: 700;
+      font-size: var(--spectrum-font-size-75, 12px);
+      color: var(--spectrum-gray-700);
+    }
+    .slide-list {
+      list-style: none;
+      margin: 0;
+      padding: 0 var(--spectrum-spacing-200);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      flex: 1;
+    }
+    .slide-btn {
+      all: unset;
+      box-sizing: border-box;
+      width: 100%;
+      display: grid;
+      grid-template-columns: 22px 1fr auto;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 10px;
+      border-radius: var(--spectrum-corner-radius-100, 8px);
+      cursor: pointer;
+      color: var(--spectrum-gray-800);
+      font-size: var(--spectrum-font-size-100, 14px);
+    }
+    .slide-btn:hover {
+      background: var(--spectrum-gray-100);
+    }
+    .slide-btn:focus-visible {
+      outline: 2px solid var(--spectrum-focus-indicator-color, #4b75ff);
+    }
+    .slide-btn[aria-current='true'] {
+      background: var(--spectrum-gray-200);
+      color: var(--spectrum-gray-900);
+    }
+    .slide-btn .n {
+      color: var(--spectrum-gray-600);
+      font-variant-numeric: tabular-nums;
+    }
+    .slide-btn .name {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .slide-btn .len {
+      color: var(--spectrum-gray-600);
+      font-size: 11px;
+      direction: ltr;
+      font-variant-numeric: tabular-nums;
+    }
+    .slide-actions {
+      display: flex;
+      justify-content: center;
+      padding: var(--spectrum-spacing-100);
+      border-block-start: 1px solid var(--spectrum-gray-200);
+    }
+
+    /* stage column */
+    .stage-col {
+      grid-area: stage;
+      position: relative;
+      display: grid;
+      grid-template-rows: minmax(0, 1fr) auto auto;
+      min-height: 0;
+      min-width: 0;
+    }
+    editor-stage {
+      min-height: 0;
+    }
+    .transport {
+      display: flex;
+      align-items: center;
+      gap: var(--spectrum-spacing-200);
+      padding: var(--spectrum-spacing-75, 4px) var(--spectrum-spacing-300);
+      background: var(--spectrum-background-layer-1-color);
+      border-block-start: 1px solid var(--spectrum-gray-200);
+    }
+    .clock {
+      direction: ltr;
+      font-variant-numeric: tabular-nums;
+      color: var(--spectrum-gray-900);
+      min-width: 110px;
+      font-size: var(--spectrum-font-size-100, 14px);
+    }
+    .clock .total {
+      color: var(--spectrum-gray-600);
+    }
+    .render-error {
+      padding: var(--spectrum-spacing-200) var(--spectrum-spacing-300);
+      background: var(--spectrum-background-layer-2-color);
+      border-block-start: 2px solid var(--spectrum-negative-visual-color);
+    }
+    .render-error pre {
+      direction: ltr;
+      text-align: start;
+      white-space: pre-wrap;
+      margin: var(--spectrum-spacing-100) 0 0;
+      max-height: 120px;
+      overflow: auto;
+      font-size: 11px;
+      color: var(--spectrum-gray-700);
+    }
+
+    /* timeline */
+    .tools {
+      grid-area: tools;
+      display: flex;
+      align-items: center;
+      gap: var(--spectrum-spacing-100);
+      padding: var(--spectrum-spacing-75, 4px) var(--spectrum-spacing-300);
+      background: var(--spectrum-background-layer-1-color);
+      border-block: 1px solid var(--spectrum-gray-200);
+    }
+    .tools sp-divider {
+      height: 20px;
+      align-self: center;
+    }
+    editor-timeline {
+      grid-area: timeline;
+      min-height: 0;
+    }
+    .export {
+      display: flex;
+      align-items: center;
+      gap: var(--spectrum-spacing-100);
+    }
+    .export sp-picker {
+      min-width: 0;
+      width: 92px;
+    }
+    /* While recording, the notes replace the inspector so the slide stays fully visible. */
+    .recorder {
+      display: flex;
+      flex-direction: column;
+      gap: var(--spectrum-spacing-300);
+      padding: var(--spectrum-spacing-300);
+      box-shadow: inset 3px 0 0 #ff4d4d;
+    }
+    .recorder .head {
+      display: flex;
+      align-items: center;
+      gap: var(--spectrum-spacing-200);
+      color: var(--spectrum-gray-900);
+      font-variant-numeric: tabular-nums;
+    }
+    .recorder .dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: #ff4d4d;
+      animation: blink 1s steps(2, start) infinite;
+    }
+    @keyframes blink {
+      to {
+        visibility: hidden;
+      }
+    }
+    .recorder .notes {
+      overflow: auto;
+      white-space: pre-wrap;
+      font-size: 18px;
+      line-height: 1.5;
+      color: var(--spectrum-gray-900);
+    }
+    input[type='file'] {
+      display: none;
+    }
+    .toasts {
+      position: fixed;
+      inset-block-end: 24px;
+      left: 50%;
+      transform: translateX(-50%);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      z-index: 10;
+    }
+    .readonly-banner {
+      color: var(--spectrum-gray-700);
+      font-size: var(--spectrum-font-size-75, 12px);
+    }
+  `;
+
+  constructor() {
+    super();
+    this.projectId = '';
+    this.project = null;
+    this.doc = null;
+    this.slideIndex = 0;
+    this.selection = null;
+    this.time = 0;
+    this.playing = false;
+    this.zoom = 80;
+    this.view = 'instant';
+    this.saveState = 'idle';
+    this.latexErrors = {};
+    this.jobs = {};
+    this.renderedFrom = {};
+    this.errorOpen = false;
+    this.loadError = '';
+    this.assets = [];
+    this.uploading = false;
+    this.recording = false;
+    this.recordElapsed = 0;
+    this.exportJob = null;
+    this.exportRes = '1080p';
+    this.toasts = [];
+  }
+
+  connectedCallback() {
+    super.connectedCallback();
+    window.addEventListener('keydown', this.onKey);
+    window.addEventListener('maniroc-toast', this.onToast as EventListener);
+  }
+
+  disconnectedCallback() {
+    window.removeEventListener('keydown', this.onKey);
+    window.removeEventListener('maniroc-toast', this.onToast as EventListener);
+    const pending = this.dirty;
+    this.stopRecording(true);
+    this.stopTimers();
+    if (pending) void this.flushSave();
+    super.disconnectedCallback();
+  }
+
+  /** The app shell hides its (Carbon) toasts on this page; the editor shows Spectrum ones. */
+  private onToast = (e: CustomEvent<{ message: string; variant: ToastVariant }>) => {
+    const item = { id: this.nextToast++, ...e.detail };
+    this.toasts = [...this.toasts, item];
+    window.setTimeout(() => (this.toasts = this.toasts.filter((x) => x.id !== item.id)), 6000);
+  };
+
+  // This view is created before its code loads, so the id arrives after connectedCallback.
+  willUpdate(changed: Map<string, unknown>) {
+    if (changed.has('projectId') && this.projectId) void this.load();
+  }
+
+  private stopTimers() {
+    this.pause();
+    window.clearTimeout(this.saveTimer);
+    this.checkTimers.forEach((id) => window.clearTimeout(id));
+    this.checkTimers.clear();
+    this.pollTimers.forEach((id) => window.clearTimeout(id));
+    this.pollTimers.clear();
+    window.clearTimeout(this.exportTimer);
+    this.players.forEach((el) => el.pause());
+    this.players.clear();
+  }
+
+  private async load() {
+    this.stopTimers();
+    this.history.clear();
+    this.latexErrors = {};
+    this.jobs = {};
+    this.renderedFrom = {};
+    this.dirty = false;
+    this.saveState = 'idle';
+    this.loadError = '';
+    this.selection = null;
+    this.time = 0;
+    this.view = 'instant';
+    this.errorOpen = false;
+    this.assets = [];
+    this.exportJob = null;
+    try {
+      this.project = await api.project(this.projectId);
+      this.doc = structuredClone(this.project.document);
+      this.slideIndex = 0;
+    } catch (e) {
+      this.loadError = errorMessage(e);
+      return;
+    }
+    const id = this.project.id;
+    const [assets, latest] = await Promise.all([
+      api.assets(id).catch(() => [] as Asset[]),
+      api.latestExport(id).catch(() => null),
+    ]);
+    if (this.project?.id !== id) return; // another project was opened meanwhile
+    this.assets = assets;
+    if (latest) this.trackExport(latest);
+  }
+
+  private get canEdit(): boolean {
+    return !!this.project?.is_owner;
+  }
+
+  private get slide(): Slide | undefined {
+    return this.doc?.slides[this.slideIndex];
+  }
+
+  // ---- editing --------------------------------------------------------------
+
+  /** Change the document through a draft copy; edits with the same key merge into one undo step. */
+  private mutate(key: string, fn: (doc: ProjectDocument, slide: Slide) => void) {
+    if (!this.doc || !this.canEdit || this.saveState === 'stale') return;
+    const prev = this.doc;
+    const next = structuredClone(prev);
+    const slide = next.slides[this.slideIndex];
+    fn(next, slide);
+    for (const s of next.slides) fitDuration(s);
+    this.history.record(prev, key);
+    this.doc = next;
+    this.scheduleSave();
+  }
+
+  private undo() {
+    if (!this.doc || !this.canEdit) return;
+    const prev = this.history.undo(this.doc);
+    if (prev) this.restore(prev);
+  }
+
+  private redo() {
+    if (!this.doc || !this.canEdit) return;
+    const next = this.history.redo(this.doc);
+    if (next) this.restore(next);
+  }
+
+  private restore(doc: ProjectDocument) {
+    this.doc = doc;
+    this.slideIndex = Math.min(this.slideIndex, doc.slides.length - 1);
+    this.scheduleSave();
+  }
+
+  private selectSlide(i: number) {
+    if (this.recording) return; // the recording belongs to the slide shown
+    this.pause();
+    this.slideIndex = i;
+    this.selection = null;
+    this.time = 0;
+    this.errorOpen = false;
+  }
+
+  private addSlide() {
+    if (!this.doc || this.doc.slides.length >= MAX_SLIDES) return;
+    const at = this.slideIndex + 1;
+    this.mutate('add-slide', (d) => d.slides.splice(at, 0, newSlide()));
+    this.selectSlide(at);
+  }
+
+  private duplicateSlide() {
+    if (!this.doc || this.doc.slides.length >= MAX_SLIDES) return;
+    const at = this.slideIndex + 1;
+    this.mutate('dup-slide', (d, s) => d.slides.splice(at, 0, { ...structuredClone(s), id: randomSlideId() }));
+    this.selectSlide(at);
+  }
+
+  private moveSlide(by: -1 | 1) {
+    const from = this.slideIndex;
+    const to = from + by;
+    if (!this.doc || to < 0 || to >= this.doc.slides.length) return;
+    this.mutate('move-slide', (d) => {
+      const [s] = d.slides.splice(from, 1);
+      d.slides.splice(to, 0, s);
+    });
+    this.slideIndex = to;
+  }
+
+  private deleteSlide() {
+    if (!this.doc || this.doc.slides.length <= 1) return;
+    const at = this.slideIndex;
+    this.mutate('delete-slide', (d) => d.slides.splice(at, 1));
+    this.selectSlide(Math.max(0, at - 1));
+  }
+
+  private addObject(kind: 'math' | 'text') {
+    const slide = this.slide;
+    if (!slide || slide.objects.length >= MAX_OBJECTS || slide.timeline.length >= MAX_ITEMS) return;
+    const at = Math.min(this.time, MAX_SLIDE_SECONDS - 2);
+    let id = '';
+    this.mutate(`add-${kind}`, (_d, s) => {
+      const obj = kind === 'math' ? newMath(s) : newText(s, this.doc!.settings.aspect);
+      s.objects.push(obj);
+      id = obj.id;
+      s.timeline.push(newItem(s, obj.id, kind === 'math' ? 'Write' : 'FadeIn', at));
+    });
+    if (id) this.selection = { kind: 'object', id };
+  }
+
+  private addEffect(objectId: string, effect: string) {
+    const slide = this.slide;
+    if (!slide || slide.timeline.length >= MAX_ITEMS || !(effect in EFFECTS)) return;
+    const at = Math.min(this.time, MAX_SLIDE_SECONDS - 2);
+    let id = '';
+    this.mutate('add-effect', (_d, s) => {
+      const item = newItem(s, objectId, effect, at);
+      if (item.start + item.duration > MAX_SLIDE_SECONDS) return;
+      s.timeline.push(item);
+      id = item.id;
+    });
+    if (id) this.selection = { kind: 'item', id };
+  }
+
+  private deleteObject(id: string) {
+    const slideId = this.slide?.id;
+    this.mutate('delete-object', (_d, s) => {
+      s.objects = s.objects.filter((o) => o.id !== id);
+      s.timeline = s.timeline.filter((a) => a.target !== id);
+    });
+    if (slideId) {
+      const { [`${slideId}:${id}`]: _dropped, ...rest } = this.latexErrors;
+      this.latexErrors = rest;
+    }
+    this.selection = null;
+  }
+
+  private deleteItem(id: string) {
+    const target = this.slide?.timeline.find((a) => a.id === id)?.target;
+    this.mutate('delete-item', (_d, s) => {
+      s.timeline = s.timeline.filter((a) => a.id !== id);
+    });
+    this.selection = target ? { kind: 'object', id: target } : null;
+  }
+
+  private deleteSelection() {
+    const sel = this.selection;
+    if (!sel) return;
+    if (sel.kind === 'object') this.deleteObject(sel.id);
+    else if (sel.kind === 'clip') this.deleteClip(sel.id);
+    else this.deleteItem(sel.id);
+  }
+
+  // ---- audio clips -------------------------------------------------------------
+
+  private assetSeconds(assetId: string): number {
+    return this.assets.find((a) => a.id === assetId)?.duration ?? MAX_SLIDE_SECONDS;
+  }
+
+  private moveClip(id: string, start: number, key: string) {
+    if (!Number.isFinite(start)) return;
+    this.mutate(key, (_d, s) => {
+      const c = s.audio.find((x) => x.id === id);
+      if (c) c.start = clampClipStart(c, start);
+    });
+  }
+
+  private resizeClip(id: string, duration: number, key: string) {
+    if (!Number.isFinite(duration)) return;
+    this.mutate(key, (_d, s) => {
+      const c = s.audio.find((x) => x.id === id);
+      if (c) c.duration = clampClipDuration(c, duration, this.assetSeconds(c.asset));
+    });
+  }
+
+  private trimClip(id: string, trim: number, key: string) {
+    if (!Number.isFinite(trim)) return;
+    this.mutate(key, (_d, s) => {
+      const c = s.audio.find((x) => x.id === id);
+      if (!c) return;
+      const seconds = this.assetSeconds(c.asset);
+      c.trim = clampTrim(c, trim, seconds);
+      c.duration = clampClipDuration(c, c.duration, seconds);
+    });
+  }
+
+  private deleteClip(id: string) {
+    this.mutate('delete-clip', (_d, s) => {
+      s.audio = s.audio.filter((c) => c.id !== id);
+    });
+    this.selection = null;
+    this.syncAudio();
+  }
+
+  /** Place an audio file of the project on a slide (by id: the user may have moved on). */
+  private placeClip(slideId: string, asset: Asset, at: number) {
+    let id = '';
+    this.mutate('add-clip', (d) => {
+      const s = d.slides.find((x) => x.id === slideId);
+      if (!s || s.audio.length >= MAX_AUDIO_CLIPS) return;
+      const clip = newClip(s, asset.id, asset.duration, at);
+      s.audio.push(clip);
+      id = clip.id;
+    });
+    if (!id) {
+      toast(t('err_generic'), 'negative');
+      return;
+    }
+    if (this.slide?.id === slideId) this.selection = { kind: 'clip', id };
+  }
+
+  private async uploadAudio(file: Blob, name: string, slideId: string, at: number) {
+    if (!this.project) return;
+    if (file.size > MAX_UPLOAD_BYTES) {
+      toast(t('err_file_too_large'), 'negative');
+      return;
+    }
+    this.uploading = true;
+    try {
+      const asset = await api.uploadAsset(this.project.id, file, name);
+      this.assets = [...this.assets, asset];
+      this.placeClip(slideId, asset, at);
+    } catch (e) {
+      toast(errorMessage(e), 'negative');
+    } finally {
+      this.uploading = false;
+    }
+  }
+
+  private pickAudio() {
+    (this.renderRoot.querySelector('#audio-file') as HTMLInputElement | null)?.click();
+  }
+
+  private onAudioFile(e: Event) {
+    const input = e.target as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    if (file && this.slide) void this.uploadAudio(file, file.name, this.slide.id, this.time);
+  }
+
+  private async startRecording() {
+    const slide = this.slide;
+    if (!slide || this.recording || this.uploading) return;
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      toast(t('mic_unsupported'), 'negative');
+      return;
+    }
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+    } catch {
+      toast(t('mic_denied'), 'negative');
+      return;
+    }
+    const at = this.time >= this.length - 1e-3 ? 0 : this.time;
+    const slideId = slide.id;
+    const slideNo = this.slideIndex + 1;
+    const chunks: Blob[] = [];
+    const recorder = new MediaRecorder(stream);
+    recorder.ondataavailable = (ev) => {
+      if (ev.data.size) chunks.push(ev.data);
+    };
+    recorder.onstop = () => {
+      stream.getTracks().forEach((track) => track.stop());
+      if (recorder.state === 'inactive' && (recorder as MediaRecorder & { discard?: boolean }).discard) return;
+      const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
+      const stamp = new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+      if (blob.size) void this.uploadAudio(blob, `Voix diapo ${slideNo} ${stamp}`, slideId, at);
+    };
+    this.recorder = recorder;
+    recorder.start(1000);
+    this.recording = true;
+    this.recordElapsed = 0;
+    const began = performance.now();
+    this.recordTimer = window.setInterval(() => (this.recordElapsed = (performance.now() - began) / 1000), 250);
+    // The slide plays while you speak, so the voice follows the animation.
+    this.seek(at);
+    this.play();
+  }
+
+  /** Stop recording; `discard` drops it (when leaving the editor). */
+  private stopRecording(discard = false) {
+    const recorder = this.recorder;
+    if (!recorder) return;
+    window.clearInterval(this.recordTimer);
+    this.recorder = null;
+    this.recording = false;
+    this.pause();
+    (recorder as MediaRecorder & { discard?: boolean }).discard = discard;
+    if (recorder.state !== 'inactive') recorder.stop();
+  }
+
+  // ---- export ---------------------------------------------------------------------
+
+  private async exportVideo() {
+    if (!this.project || isActive(this.exportJob)) return;
+    await this.flushSave();
+    if (this.saveState === 'invalid' || this.saveState === 'stale' || this.saveState === 'error') {
+      toast(t('fix_before_render'), 'negative');
+      return;
+    }
+    try {
+      this.trackExport(await api.exportProject(this.project.id, this.exportRes));
+    } catch (e) {
+      toast(errorMessage(e), 'negative');
+    }
+  }
+
+  private trackExport(job: RenderJob) {
+    if (!this.isConnected) return;
+    const before = this.exportJob;
+    this.exportJob = job;
+    window.clearTimeout(this.exportTimer);
+    if (before?.id === job.id && before.status !== job.status) {
+      if (job.status === 'done') toast(t('export_done'), 'positive');
+      if (job.status === 'failed') toast(t('export_failed'), 'negative');
+    }
+    if (!isActive(job)) return;
+    this.exportTimer = window.setTimeout(async () => {
+      let next = job;
+      try {
+        next = await api.renderStatus(job.id);
+      } catch {
+        /* retry on the next tick */
+      }
+      if (this.exportJob?.id === job.id) this.trackExport(next);
+    }, EXPORT_POLL_MS);
+  }
+
+  private async cancelExport() {
+    const job = this.exportJob;
+    if (!job) return;
+    try {
+      this.trackExport(await api.cancelRender(job.id));
+    } catch (e) {
+      toast(errorMessage(e), 'negative');
+    }
+  }
+
+  private moveItem(id: string, start: number, key: string) {
+    if (!Number.isFinite(start)) return;
+    this.mutate(key, (_d, s) => {
+      const a = s.timeline.find((x) => x.id === id);
+      if (a) a.start = clampStart(s, a, start);
+    });
+  }
+
+  private resizeItem(id: string, duration: number, key: string) {
+    if (!Number.isFinite(duration)) return;
+    this.mutate(key, (_d, s) => {
+      const a = s.timeline.find((x) => x.id === id);
+      if (a) a.duration = clampDuration(s, a, duration);
+    });
+  }
+
+  /** Formula or text source typed in the inspector: apply it, then check it on the server. */
+  private onLatexInput(objectId: string, value: string) {
+    const slideId = this.slide?.id;
+    const kind = this.slide?.objects.find((x) => x.id === objectId)?.type;
+    if (!slideId || !kind) return;
+    this.mutate(`latex:${slideId}:${objectId}`, (_d, s) => {
+      const o = s.objects.find((x) => x.id === objectId);
+      if (o?.type === 'math') o.latex = value;
+      else if (o?.type === 'text') o.text = value;
+    });
+    const key = `${slideId}:${objectId}`;
+    window.clearTimeout(this.checkTimers.get(key));
+    this.checkTimers.set(
+      key,
+      window.setTimeout(async () => {
+        this.checkTimers.delete(key);
+        const current = () => {
+          const o = this.doc?.slides.find((s) => s.id === slideId)?.objects.find((x) => x.id === objectId);
+          return o?.type === 'math' ? o.latex : o?.text;
+        };
+        try {
+          const { errors } = await api.checkLatex(value, kind);
+          if (current() !== value) return; // a newer edit superseded this check
+          this.latexErrors = { ...this.latexErrors, [key]: errors };
+          if (errors.length === 0 && this.saveState === 'invalid') this.scheduleSave();
+        } catch {
+          // Could not check here: let the server validate on save.
+          const { [key]: _dropped, ...rest } = this.latexErrors;
+          this.latexErrors = rest;
+        }
+      }, CHECK_DELAY_MS),
+    );
+  }
+
+  private slideLatexErrors(slide: Slide): Record<string, LatexError[]> {
+    const out: Record<string, LatexError[]> = {};
+    for (const o of slide.objects) {
+      const errs = this.latexErrors[`${slide.id}:${o.id}`];
+      if (errs?.length) out[o.id] = errs;
+    }
+    return out;
+  }
+
+  private async saveMeta(patch: { title?: string; visibility?: Visibility }) {
+    await this.flushSave();
+    if (!this.project || this.saveState === 'stale') return;
+    try {
+      this.project = await api.updateProject(this.project.id, { revision: this.project.revision, ...patch });
+    } catch (e) {
+      this.handleSaveError(e);
+    }
+  }
+
+  // ---- saving ---------------------------------------------------------------
+
+  private hasLatexErrors(): boolean {
+    return (this.doc?.slides ?? []).some((s) => Object.keys(this.slideLatexErrors(s)).length > 0);
+  }
+
+  private scheduleSave() {
+    this.dirty = true;
+    window.clearTimeout(this.saveTimer);
+    this.saveTimer = window.setTimeout(() => void this.flushSave(), SAVE_DELAY_MS);
+  }
+
+  /** Save now if there are unsaved changes; saves never overlap. */
+  private async flushSave(): Promise<void> {
+    window.clearTimeout(this.saveTimer);
+    while (this.saving) await this.saving;
+    if (!this.dirty || !this.project || !this.doc || this.saveState === 'stale') return;
+    if (this.hasLatexErrors()) {
+      this.saveState = 'invalid';
+      return;
+    }
+    this.dirty = false;
+    this.saveState = 'saving';
+    const doc = this.doc;
+    this.saving = (async () => {
+      try {
+        this.project = await api.updateProject(this.project!.id, { revision: this.project!.revision, document: doc });
+        this.saveState = this.dirty ? 'saving' : 'saved';
+      } catch (e) {
+        this.dirty = true;
+        this.handleSaveError(e);
+      } finally {
+        this.saving = null;
+      }
+    })();
+    await this.saving;
+    if (this.dirty && this.saveState === 'saving') await this.flushSave();
+  }
+
+  private handleSaveError(e: unknown) {
+    if (e instanceof ApiError && e.status === 409) this.saveState = 'stale';
+    else if (e instanceof ApiError && e.status === 422) this.saveState = 'invalid';
+    else {
+      this.saveState = 'error';
+      toast(errorMessage(e), 'negative');
+    }
+  }
+
+  // ---- playback -------------------------------------------------------------
+
+  private get length(): number {
+    return this.slide ? slideLength(this.slide) : 1;
+  }
+
+  private play() {
+    if (this.playing || !this.slide) return;
+    if (this.time >= this.length - 1e-3) this.time = 0;
+    this.playing = true;
+    this.lastFrame = performance.now();
+    this.raf = requestAnimationFrame(this.tick);
+    this.syncAudio();
+  }
+
+  private pause() {
+    this.playing = false;
+    cancelAnimationFrame(this.raf);
+    this.players.forEach((el) => el.pause());
+    this.starting.clear();
+  }
+
+  private tick = (now: number) => {
+    const next = this.time + (now - this.lastFrame) / 1000;
+    this.lastFrame = now;
+    if (next >= this.length) {
+      this.time = this.length;
+      this.pause();
+      return;
+    }
+    this.time = next;
+    this.syncAudio();
+    this.raf = requestAnimationFrame(this.tick);
+  };
+
+  /**
+   * Keep each clip's <audio> in step with the playhead: playing while the playhead is
+   * inside the clip, at file time trim + (time - start). Silent while recording, so the
+   * microphone does not pick the clips up again.
+   */
+  private syncAudio() {
+    const slide = this.slide;
+    const clips = slide?.audio ?? [];
+    for (const [id, el] of this.players) {
+      if (!clips.some((c) => c.id === id)) {
+        el.pause();
+        this.players.delete(id);
+      }
+    }
+    for (const clip of clips) {
+      const asset = this.assets.find((a) => a.id === clip.asset);
+      const inside =
+        this.playing && !this.recording && !!asset && this.time >= clip.start && this.time < clip.start + clip.duration;
+      let el = this.players.get(clip.id);
+      if (!inside || !asset) {
+        if (el && !el.paused) el.pause();
+        continue;
+      }
+      if (!el || el.dataset.src !== asset.url) {
+        el?.pause();
+        el = new Audio(asset.url);
+        el.preload = 'auto';
+        el.dataset.src = asset.url;
+        this.players.set(clip.id, el);
+      }
+      el.volume = Math.min(1, clip.volume); // the export applies volumes above 100 %
+      const want = clip.trim + (this.time - clip.start);
+      if (this.starting.has(clip.id)) continue;
+      if (el.paused || Math.abs(el.currentTime - want) > AUDIO_DRIFT_S) el.currentTime = want;
+      if (el.paused) {
+        this.starting.add(clip.id);
+        const player = el;
+        void player
+          .play()
+          .catch(() => undefined)
+          .finally(() => this.starting.delete(clip.id));
+      }
+    }
+  }
+
+  private seek(time: number) {
+    this.pause();
+    this.time = Math.max(0, Math.min(time, MAX_SLIDE_SECONDS));
+  }
+
+  private onKey = (e: KeyboardEvent) => {
+    if (!this.doc || e.defaultPrevented) return;
+    const mod = e.ctrlKey || e.metaKey;
+    const key = e.key.toLowerCase();
+    if (mod && (key === 'z' || key === 'y')) {
+      if (isTyping(e)) return; // text fields keep their own undo
+      e.preventDefault();
+      if (key === 'y' || e.shiftKey) this.redo();
+      else this.undo();
+      return;
+    }
+    if (isTyping(e) || mod || e.altKey) return;
+    switch (e.key) {
+      case ' ':
+        e.preventDefault();
+        if (this.recording) this.stopRecording();
+        else if (this.playing) this.pause();
+        else this.play();
+        break;
+      case 'Home':
+        e.preventDefault();
+        this.seek(0);
+        break;
+      case 'End':
+        e.preventDefault();
+        this.seek(this.length);
+        break;
+      case 'Delete':
+      case 'Backspace':
+        if (this.canEdit && this.selection) {
+          e.preventDefault();
+          this.deleteSelection();
+        }
+        break;
+      case 'Escape':
+        if (this.recording) this.stopRecording();
+        else this.selection = null;
+        break;
+    }
+  };
+
+  // ---- rendering ------------------------------------------------------------
+
+  private async renderSlide() {
+    const slide = this.slide;
+    if (!slide || !this.doc) return;
+    const sig = signature(this.doc, slide);
+    await this.flushSave();
+    if (this.saveState === 'invalid' || this.saveState === 'stale' || this.saveState === 'error') {
+      toast(t('fix_before_render'), 'negative');
+      return;
+    }
+    try {
+      const job = await api.render(this.project!.id, slide.id);
+      this.renderedFrom = { ...this.renderedFrom, [slide.id]: sig };
+      this.errorOpen = false;
+      this.trackJob(slide.id, job);
+    } catch (e) {
+      toast(errorMessage(e), 'negative');
+    }
+  }
+
+  private trackJob(slideId: string, job: RenderJob) {
+    if (!this.isConnected) return;
+    const before = this.jobs[slideId];
+    this.jobs = { ...this.jobs, [slideId]: job };
+    window.clearTimeout(this.pollTimers.get(slideId));
+    const finished = before?.id !== job.id || before.status !== job.status;
+    if (finished && job.status === 'done' && this.slide?.id === slideId) {
+      this.view = 'video';
+      this.seek(0);
+    }
+    if (finished && job.status === 'failed' && this.slide?.id === slideId) this.errorOpen = true;
+    if (job.status !== 'queued' && job.status !== 'running') return;
+    this.pollTimers.set(
+      slideId,
+      window.setTimeout(async () => {
+        let next = job;
+        try {
+          next = await api.renderStatus(job.id);
+        } catch {
+          /* keep the last known state and retry on the next tick */
+        }
+        if (this.jobs[slideId]?.id === job.id) this.trackJob(slideId, next);
+      }, POLL_MS),
+    );
+  }
+
+  private async cancel(job: RenderJob) {
+    try {
+      this.trackJob(job.slide_id, await api.cancelRender(job.id));
+    } catch (e) {
+      toast(errorMessage(e), 'negative');
+    }
+  }
+
+  // ---- view -----------------------------------------------------------------
+
+  private iconButton(label: string, icon: TemplateResult, onClick: () => void, opts: { disabled?: boolean } = {}) {
+    return html`<sp-action-button quiet size="s" label=${label} ?disabled=${opts.disabled} @click=${onClick}>
+      ${icon}
+      <sp-tooltip self-managed placement="top">${label}</sp-tooltip>
+    </sp-action-button>`;
+  }
+
+  private renderSaveState() {
+    switch (this.saveState) {
+      case 'saving':
+        return html`<span class="muted">${t('saving')}</span>`;
+      case 'saved':
+        return html`<span class="muted">${t('saved')}</span>`;
+      case 'error':
+        return html`<span class="error">${t('save_failed')}</span>`;
+      case 'invalid':
+        return html`<span class="error">${t('save_blocked')}</span>`;
+      case 'stale':
+        return html`<span class="error">${t('stale')}</span>
+          <sp-button size="s" variant="secondary" @click=${() => void this.load()}>${t('reload')}</sp-button>`;
+      default:
+        return nothing;
+    }
+  }
+
+  private renderTop(job: RenderJob | undefined) {
+    const p = this.project!;
+    const busy = !!job && (job.status === 'queued' || job.status === 'running');
+    return html`<header class="top">
+      <sp-action-button quiet href="#/projects" label=${t('back')}>
+        <sp-icon-chevron-left slot="icon"></sp-icon-chevron-left>
+        <sp-tooltip self-managed placement="bottom">${t('back')}</sp-tooltip>
+      </sp-action-button>
+      ${this.canEdit
+        ? html`<sp-textfield quiet class="title" label=${t('project_title')} .value=${p.title}
+              @change=${(e: Event) => {
+                const title = (e.target as HTMLInputElement).value.trim();
+                if (title && title !== p.title) void this.saveMeta({ title });
+              }}></sp-textfield>
+            <sp-picker quiet label=${t('visibility')} .value=${p.visibility}
+              @change=${(e: Event) => {
+                const v = (e.target as HTMLInputElement).value as Visibility;
+                if (v !== p.visibility) void this.saveMeta({ visibility: v });
+              }}>
+              <sp-menu-item value="private">${t('vis_private')}</sp-menu-item>
+              <sp-menu-item value="team">${t('vis_team')}</sp-menu-item>
+              <sp-menu-item value="team_copy">${t('vis_team_copy')}</sp-menu-item>
+            </sp-picker>`
+        : html`<h1>${p.title}</h1>
+            <sp-badge size="s" variant="neutral">${t('read_only_badge')}</sp-badge>
+            <span class="readonly-banner">${t('read_only', { name: p.owner_name })}</span>`}
+      <span class="spacer"></span>
+      <span class="status">${this.renderSaveState()}</span>
+      ${busy
+        ? html`<span class="status">
+            <sp-progress-circle size="s" indeterminate label=${t('rendering')}></sp-progress-circle>
+            <span class="muted">${job!.status === 'queued' ? t('queued', { n: job!.queue_position ?? 0 }) : t('rendering')}</span>
+            <sp-action-button quiet size="s" @click=${() => this.cancel(job!)}>${t('cancel')}</sp-action-button>
+          </span>`
+        : nothing}
+      ${this.canEdit
+        ? html`<sp-button variant="secondary" treatment="outline" ?disabled=${busy} @click=${() => this.renderSlide()}>
+              ${t('render')}</sp-button>
+            ${this.renderExport()}`
+        : nothing}
+    </header>`;
+  }
+
+  private renderExport() {
+    const job = this.exportJob;
+    const active = isActive(job);
+    return html`<span class="export">
+      ${active
+        ? html`<sp-progress-circle size="s" progress=${Math.round((job!.progress ?? 0) * 100)} label=${t('export')}></sp-progress-circle>
+            <span class="muted">${t('exporting', { percent: Math.round((job!.progress ?? 0) * 100) })}</span>
+            <sp-action-button quiet size="s" @click=${() => this.cancelExport()}>${t('cancel')}</sp-action-button>`
+        : nothing}
+      ${job?.status === 'done' && job.video_url
+        ? html`<sp-button variant="secondary" href=${job.video_url} download>
+            <sp-icon-download slot="icon"></sp-icon-download>${t('download')}</sp-button>`
+        : nothing}
+      ${job?.status === 'failed' ? html`<span class="error" title=${job.error ?? ''}>${t('export_failed')}</span>` : nothing}
+      <sp-picker quiet label=${t('export_resolution')} .value=${this.exportRes} ?disabled=${active}
+        @change=${(e: Event) => (this.exportRes = (e.target as HTMLInputElement).value as Resolution)}>
+        <sp-menu-item value="1080p">1080p</sp-menu-item>
+        <sp-menu-item value="720p">720p</sp-menu-item>
+      </sp-picker>
+      <sp-button variant="accent" ?disabled=${active} @click=${() => this.exportVideo()}>
+        <sp-icon-export slot="icon"></sp-icon-export>${t('export')}</sp-button>
+    </span>`;
+  }
+
+  private renderSlides() {
+    const slides = this.doc!.slides;
+    return html`<nav class="slides" aria-label=${t('slides')}>
+      <div class="panel-head">
+        <span>${t('slides')}</span>
+        ${this.canEdit
+          ? this.iconButton(t('add_slide'), html`<sp-icon-add slot="icon"></sp-icon-add>`, () => this.addSlide(), {
+              disabled: slides.length >= MAX_SLIDES,
+            })
+          : nothing}
+      </div>
+      <ol class="slide-list">
+        ${slides.map(
+          (s, i) => html`<li>
+            <button class="slide-btn" aria-current=${i === this.slideIndex ? 'true' : 'false'} @click=${() => this.selectSlide(i)}>
+              <span class="n">${i + 1}</span>
+              <span class="name" dir="auto">${s.title || t('slide_n', { n: i + 1 })}</span>
+              <span class="len">${formatTime(slideLength(s))}</span>
+            </button>
+          </li>`,
+        )}
+      </ol>
+      ${this.canEdit
+        ? html`<div class="slide-actions">
+            ${this.iconButton(t('move_slide_up'), html`<sp-icon-chevron-up slot="icon"></sp-icon-chevron-up>`, () => this.moveSlide(-1), {
+              disabled: this.slideIndex === 0,
+            })}
+            ${this.iconButton(t('move_slide_down'), html`<sp-icon-chevron-down slot="icon"></sp-icon-chevron-down>`, () => this.moveSlide(1), {
+              disabled: this.slideIndex >= slides.length - 1,
+            })}
+            ${this.iconButton(t('duplicate_slide'), html`<sp-icon-duplicate slot="icon"></sp-icon-duplicate>`, () => this.duplicateSlide(), {
+              disabled: slides.length >= MAX_SLIDES,
+            })}
+            ${this.iconButton(t('remove_slide'), html`<sp-icon-delete slot="icon"></sp-icon-delete>`, () => this.deleteSlide(), {
+              disabled: slides.length <= 1,
+            })}
+          </div>`
+        : nothing}
+    </nav>`;
+  }
+
+  private renderStageColumn(slide: Slide, job: RenderJob | undefined) {
+    const hasVideo = job?.status === 'done' && !!job.video_url;
+    const video = this.view === 'video' && hasVideo ? job!.video_url! : '';
+    const outdated = hasVideo && this.renderedFrom[slide.id] !== signature(this.doc!, slide);
+    const sel = this.selection;
+    const selectedObject =
+      sel?.kind === 'object' ? sel.id : sel?.kind === 'item' ? (slide.timeline.find((a) => a.id === sel.id)?.target ?? '') : '';
+    return html`<div class="stage-col">
+      <editor-stage
+        .slide=${slide}
+        .aspect=${this.doc!.settings.aspect}
+        .background=${this.doc!.settings.background}
+        .time=${this.time}
+        .selected=${selectedObject}
+        ?readonly=${!this.canEdit}
+        .video=${video}
+        .videoTime=${this.time}
+        .playing=${this.playing}
+        @select-object=${(e: CustomEvent<string>) => (this.selection = e.detail ? { kind: 'object', id: e.detail } : null)}
+        @move-object=${(e: CustomEvent<{ id: string; x: number; y: number }>) =>
+          this.mutate(`pos:${e.detail.id}`, (_d, s) => {
+            const o = s.objects.find((x) => x.id === e.detail.id);
+            if (o) o.position = [e.detail.x, e.detail.y];
+          })}
+      ></editor-stage>
+      ${this.errorOpen && job?.status === 'failed'
+        ? html`<div class="render-error" role="alert">
+            <div class="status">
+              <span class="error">${t('render_failed')}</span>
+              <span class="spacer"></span>
+              <sp-action-button quiet size="s" @click=${() => (this.errorOpen = false)}>${t('close')}</sp-action-button>
+            </div>
+            ${job.error ? html`<pre>${job.error}</pre>` : nothing}
+          </div>`
+        : nothing}
+      <div class="transport">
+        ${this.iconButton(t('to_start'), html`<sp-icon-step-backward slot="icon"></sp-icon-step-backward>`, () => this.seek(0))}
+        ${this.playing
+          ? this.iconButton(t('pause'), html`<sp-icon-pause slot="icon"></sp-icon-pause>`, () => this.pause())
+          : this.iconButton(t('play'), html`<sp-icon-play slot="icon"></sp-icon-play>`, () => this.play())}
+        <span class="clock">${formatTime(this.time)} <span class="total">/ ${formatTime(slideLength(slide))}</span></span>
+        <span class="spacer"></span>
+        ${outdated && video ? html`<sp-badge size="s" variant="notice">${t('video_outdated')}</sp-badge>` : nothing}
+        <sp-action-group
+          size="s"
+          selects="single"
+          compact
+          label=${t('preview')}
+          .selected=${[video ? 'video' : 'instant']}
+          @change=${(e: Event) => {
+            const v = (e.target as HTMLElement & { selected: string[] }).selected[0] as View | undefined;
+            if (v && v !== this.view) {
+              this.pause();
+              this.view = v;
+            }
+          }}
+        >
+          <sp-action-button value="instant">${t('instant_preview')}</sp-action-button>
+          <sp-action-button value="video" ?disabled=${!hasVideo}>${t('rendered_video')}</sp-action-button>
+        </sp-action-group>
+      </div>
+    </div>`;
+  }
+
+  private renderTools(slide: Slide) {
+    const full = slide.objects.length >= MAX_OBJECTS || slide.timeline.length >= MAX_ITEMS;
+    const zi = ZOOMS.indexOf(this.zoom);
+    return html`<div class="tools">
+      ${this.canEdit
+        ? html`
+            <sp-action-button quiet size="s" ?disabled=${full} @click=${() => this.addObject('math')}>
+              <sp-icon-function slot="icon"></sp-icon-function>${t('add_formula')}
+            </sp-action-button>
+            <sp-action-button quiet size="s" ?disabled=${full} @click=${() => this.addObject('text')}>
+              <sp-icon-text-add slot="icon"></sp-icon-text-add>${t('add_text')}
+            </sp-action-button>
+            <sp-divider size="s" vertical></sp-divider>
+            <sp-action-button quiet size="s" ?disabled=${this.uploading || this.recording || slide.audio.length >= MAX_AUDIO_CLIPS}
+              @click=${() => this.pickAudio()}>
+              <sp-icon-import slot="icon"></sp-icon-import>${this.uploading ? t('uploading_audio') : t('import_audio')}
+            </sp-action-button>
+            <input id="audio-file" type="file" accept="audio/*,video/*,.mp3,.wav,.m4a,.ogg,.opus,.webm" @change=${this.onAudioFile} />
+            <sp-action-button quiet size="s" ?disabled=${this.uploading || slide.audio.length >= MAX_AUDIO_CLIPS}
+              @click=${() => (this.recording ? this.stopRecording() : void this.startRecording())}>
+              ${this.recording
+                ? html`<sp-icon-stop slot="icon"></sp-icon-stop>${t('stop_recording')}`
+                : html`<sp-icon-microphone slot="icon"></sp-icon-microphone>${t('record')}`}
+            </sp-action-button>
+            ${this.assets.length
+              ? html`<sp-picker quiet size="s" label=${t('reuse_audio')} .value=${''} ?disabled=${slide.audio.length >= MAX_AUDIO_CLIPS}
+                  @change=${(e: Event) => {
+                    const picker = e.target as HTMLInputElement;
+                    const asset = this.assets.find((a) => a.id === picker.value);
+                    picker.value = '';
+                    if (asset) this.placeClip(slide.id, asset, this.time);
+                  }}>
+                  ${this.assets.map((a) => html`<sp-menu-item value=${a.id}>${a.name} (${formatTime(a.duration)})</sp-menu-item>`)}
+                </sp-picker>`
+              : nothing}
+            <sp-divider size="s" vertical></sp-divider>
+            ${this.iconButton(t('undo'), html`<sp-icon-undo slot="icon"></sp-icon-undo>`, () => this.undo(), {
+              disabled: !this.history.canUndo,
+            })}
+            ${this.iconButton(t('redo'), html`<sp-icon-redo slot="icon"></sp-icon-redo>`, () => this.redo(), {
+              disabled: !this.history.canRedo,
+            })}
+            ${this.iconButton(t('delete_selection'), html`<sp-icon-delete slot="icon"></sp-icon-delete>`, () => this.deleteSelection(), {
+              disabled: !this.selection,
+            })}
+          `
+        : nothing}
+      <span class="spacer"></span>
+      <span class="muted">${t('timeline_hint')}</span>
+      ${this.iconButton(t('zoom_out'), html`<sp-icon-zoom-out slot="icon"></sp-icon-zoom-out>`, () => (this.zoom = ZOOMS[zi - 1]), {
+        disabled: zi <= 0,
+      })}
+      ${this.iconButton(t('zoom_in'), html`<sp-icon-zoom-in slot="icon"></sp-icon-zoom-in>`, () => (this.zoom = ZOOMS[zi + 1]), {
+        disabled: zi >= ZOOMS.length - 1,
+      })}
+    </div>`;
+  }
+
+  private renderRecorder(slide: Slide) {
+    return html`<aside class="inspector recorder" role="status" aria-live="off">
+      <div class="head">
+        <span class="dot"></span><span>${t('recording')} ${formatTime(this.recordElapsed)}</span>
+        <span class="spacer"></span>
+        <sp-button variant="negative" size="s" @click=${() => this.stopRecording()}>
+          <sp-icon-stop slot="icon"></sp-icon-stop>${t('stop_recording')}</sp-button>
+      </div>
+      ${slide.notes ? html`<div class="notes">${slide.notes}</div>` : html`<p class="muted">${t('notes_hint')}</p>`}
+    </aside>`;
+  }
+
+  private renderInspector(slide: Slide) {
+    return html`      <editor-inspector
+        class="inspector"
+        .doc=${this.doc}
+        .slide=${slide}
+        .selection=${this.selection}
+        ?readonly=${!this.canEdit}
+        .latexErrors=${this.slideLatexErrors(slide)}
+        .assets=${this.assets}
+        @clip-move=${(e: CustomEvent<{ id: string; start: number; key: string }>) => this.moveClip(e.detail.id, e.detail.start, e.detail.key)}
+        @clip-resize=${(e: CustomEvent<{ id: string; duration: number; key: string }>) =>
+          this.resizeClip(e.detail.id, e.detail.duration, e.detail.key)}
+        @clip-trim=${(e: CustomEvent<{ id: string; trim: number; key: string }>) => this.trimClip(e.detail.id, e.detail.trim, e.detail.key)}
+        @delete-clip=${(e: CustomEvent<{ id: string }>) => this.deleteClip(e.detail.id)}
+        @edit=${(e: CustomEvent<DocEdit>) => this.mutate(e.detail.key, e.detail.fn)}
+        @latex-input=${(e: CustomEvent<{ objectId: string; value: string }>) => this.onLatexInput(e.detail.objectId, e.detail.value)}
+        @select=${(e: CustomEvent<Selection>) => (this.selection = e.detail)}
+        @add-effect=${(e: CustomEvent<{ objectId: string; effect: string }>) => this.addEffect(e.detail.objectId, e.detail.effect)}
+        @delete-object=${(e: CustomEvent<{ id: string }>) => this.deleteObject(e.detail.id)}
+        @delete-item=${(e: CustomEvent<{ id: string }>) => this.deleteItem(e.detail.id)}
+        @item-move=${(e: CustomEvent<{ id: string; start: number; key: string }>) => this.moveItem(e.detail.id, e.detail.start, e.detail.key)}
+        @item-resize=${(e: CustomEvent<{ id: string; duration: number; key: string }>) =>
+          this.resizeItem(e.detail.id, e.detail.duration, e.detail.key)}
+      ></editor-inspector>`;
+  }
+
+  render() {
+    const theme = (body: unknown) => html`<sp-theme system="spectrum-two" color="dark" scale="medium">${body}</sp-theme>`;
+    if (this.loadError) {
+      return theme(html`<div class="center">
+        <p class="error">${this.loadError}</p>
+        <sp-link href="#/projects">${t('back')}</sp-link>
+      </div>`);
+    }
+    const slide = this.slide;
+    if (!this.project || !this.doc || !slide) {
+      return theme(html`<div class="center"><sp-progress-circle indeterminate label=${t('loading')}></sp-progress-circle></div>`);
+    }
+    const job = this.jobs[slide.id];
+    return theme(html`
+      ${this.renderTop(job)} ${this.renderSlides()} ${this.renderStageColumn(slide, job)}
+      ${this.recording ? this.renderRecorder(slide) : this.renderInspector(slide)}
+      ${this.renderTools(slide)}
+      <editor-timeline
+        .slide=${slide}
+        .time=${this.time}
+        .selection=${this.selection}
+        .pxPerSec=${this.zoom}
+        ?readonly=${!this.canEdit}
+        .effectLabel=${(n: string) => t(`effect_${n}` as MessageKey)}
+        .emptyLabel=${t('timeline_empty')}
+        .audioLabel=${t('audio_track')}
+        .assetLabel=${(id: string) => this.assets.find((a) => a.id === id)?.name ?? id}
+        @clip-move=${(e: CustomEvent<{ id: string; start: number; key: string }>) => this.moveClip(e.detail.id, e.detail.start, e.detail.key)}
+        @clip-resize=${(e: CustomEvent<{ id: string; duration: number; key: string }>) =>
+          this.resizeClip(e.detail.id, e.detail.duration, e.detail.key)}
+        @seek=${(e: CustomEvent<{ time: number }>) => this.seek(e.detail.time)}
+        @select=${(e: CustomEvent<Selection>) => (this.selection = e.detail)}
+        @item-move=${(e: CustomEvent<{ id: string; start: number; key: string }>) => this.moveItem(e.detail.id, e.detail.start, e.detail.key)}
+        @item-resize=${(e: CustomEvent<{ id: string; duration: number; key: string }>) =>
+          this.resizeItem(e.detail.id, e.detail.duration, e.detail.key)}
+      ></editor-timeline>
+      <div class="toasts" role="status" aria-live="polite">
+        ${this.toasts.map(
+          (x) => html`<sp-toast open variant=${x.variant}
+            @close=${() => (this.toasts = this.toasts.filter((y) => y.id !== x.id))}>${x.message}</sp-toast>`,
+        )}
+      </div>
+    `);
+  }
+}
+
+customElements.define('editor-view', EditorView);

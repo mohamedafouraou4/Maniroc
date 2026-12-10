@@ -1,0 +1,26 @@
+// IBM Carbon theme for every page except the video editor (which uses Spectrum 2 dark).
+// Only design tokens (CSS custom properties) are emitted here: the Carbon web
+// components carry their own styles.
+@use '@carbon/styles/scss/themes';
+@use '@carbon/styles/scss/theme' with (
+  $theme: themes.$g10
+);
+
+:root {
+  @include theme.theme();
+}
+
+html,
+body {
+  margin: 0;
+  min-height: 100%;
+  background: var(--cds-background);
+  color: var(--cds-text-primary);
+  font-family: 'IBM Plex Sans', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+// Hide Carbon elements until they are defined, as Carbon recommends.
+:not(:defined) {
+  visibility: hidden;
+}

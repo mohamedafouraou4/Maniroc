@@ -1,0 +1,97 @@
+# Running Maniroc locally
+
+## Quick start
+
+After installing the system packages (section 1), run from the project root:
+
+```
+./run.sh
+```
+
+The first run installs the Python and npm dependencies and asks for the admin account.
+Every run rebuilds the frontend if it changed, then starts the web server and one render
+worker at http://127.0.0.1:8000. Ctrl+C stops both. Use `PORT=9000 ./run.sh` for another port.
+
+Sections 2 and 3 describe the same steps done by hand, for development.
+
+## 1. System packages (Fedora)
+
+```
+sudo dnf install -y bubblewrap ffmpeg-free texlive-latex texlive-amsmath texlive-amsfonts \
+  texlive-jknapltx texlive-dvisvgm texlive-standalone texlive-preview \
+  cairo-devel pango-devel python3-devel gcc pkgconf-pkg-config nodejs
+```
+
+- `bubblewrap` isolates every render, audio transcode and mix (see `docs/ARCHITECTURE.md` §10).
+  Without it the worker refuses to render, and audio uploads are refused, unless
+  `MANIROC_ALLOW_UNSANDBOXED=1` is set (development only).
+- `ffmpeg-free` (Fedora's build) is enough: Maniroc uses its AAC encoder and never re-encodes
+  Manim's H.264 video.
+- `cairo-devel`, `pango-devel` and `python3-devel` are needed to build Manim's Python bindings.
+- LaTeX packages: Maniroc's own template loads only `amsmath`, `amssymb`, `mathrsfs`. Text in
+  videos (French included) is set by LaTeX, so no extra fonts are needed.
+
+## 2. Backend
+
+```
+cd backend
+python3 -m venv .venv
+.venv/bin/pip install -e '.[dev]'
+.venv/bin/python -m pytest            # tests
+```
+
+Create the first admin, then start the API server and one render worker (two terminals):
+
+```
+.venv/bin/python -m maniroc.cli create-admin --email you@example.com --name "Your name"
+MANIROC_SECURE_COOKIES=0 .venv/bin/uvicorn maniroc.main:app --port 8000
+.venv/bin/python -m maniroc.render.worker
+```
+
+`MANIROC_SECURE_COOKIES=0` is needed on plain `http://localhost`; leave it unset behind HTTPS.
+
+## 3. Frontend
+
+```
+cd frontend
+IBM_TELEMETRY_DISABLED=true npm install   # the variable turns off Carbon's install-time telemetry
+npm run dev        # http://localhost:5173, proxies /api to :8000
+npm run build      # writes frontend/dist, which the backend serves at http://localhost:8000
+```
+
+## 4. Inviting tutors
+
+Admins invite from the **Administration** page, or from the command line:
+
+```
+.venv/bin/python -m maniroc.cli invite --email tutor@example.com --base-url http://localhost:8000
+```
+
+The printed link is shown once; send it to the tutor.
+
+## Settings (environment variables)
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MANIROC_DATA_DIR` | `backend/data` | Database, render cache, job folders |
+| `MANIROC_DATABASE_URL` | SQLite in the data dir | Any SQLAlchemy URL |
+| `MANIROC_SECURE_COOKIES` | `1` | Secure flag on the session cookie |
+| `MANIROC_SESSION_DAYS` | `14` | Session lifetime |
+| `MANIROC_ALLOW_UNSANDBOXED` | `0` | Render without bubblewrap (development only) |
+| `MANIROC_RENDER_PYTHON` | the running Python | Python with Manim installed, used inside the sandbox |
+| `MANIROC_RENDER_TIMEOUT` | `180` | Wall-clock seconds per render |
+| `MANIROC_RENDER_CPU` | `240` | CPU seconds per render |
+| `MANIROC_RENDER_MEMORY_MB` | `3072` | Address-space limit per render |
+| `MANIROC_MAX_ACTIVE_JOBS` | `4` | Queued + running renders and exports per tutor |
+| `MANIROC_MAX_UPLOAD_MB` | `50` | Largest audio file a tutor can upload |
+| `MANIROC_FRONTEND_DIST` | `frontend/dist` | Built frontend to serve |
+
+## Where things are
+
+- Interface strings: `frontend/src/i18n/fr.ts` (French only).
+- Tutor guide and LLM prompt: `frontend/public/guide/format-latex.md`, `prompt-llm.md` and
+  `exemple.tex`, shown on the **Guide LaTeX** page. When you change the import format in
+  `backend/maniroc/importer.py`, update the guide and the prompt too;
+  `tests/test_importer.py` imports the example file.
+- Media: `MANIROC_DATA_DIR/media/` holds the render cache, `assets/` (uploaded audio, AAC) and
+  `exports/` (finished videos). Deleting a project deletes its assets and exports.

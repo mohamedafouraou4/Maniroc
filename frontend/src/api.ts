@@ -1,0 +1,224 @@
+// Typed client for the Maniroc API. Every request carries the X-Maniroc header
+// that the server requires on state-changing requests (CSRF guard).
+
+export type Locale = 'fr';
+export type Visibility = 'private' | 'team' | 'team_copy';
+
+export interface User {
+  id: number;
+  email: string;
+  display_name: string;
+  role: 'admin' | 'tutor';
+  locale: Locale;
+}
+
+export interface MathObject {
+  id: string;
+  type: 'math';
+  latex: string;
+  position: [number, number];
+  scale: number;
+  color: string;
+}
+
+/** LaTeX text with inline $...$ math, wrapped at `width` units. */
+export interface TextObject {
+  id: string;
+  type: 'text';
+  text: string;
+  width: number;
+  align: 'left' | 'center';
+  position: [number, number];
+  scale: number;
+  color: string;
+}
+
+export type SlideObject = MathObject | TextObject;
+
+export interface TimelineItem {
+  id: string;
+  effect: string;
+  target: string;
+  start: number;
+  duration: number;
+  easing: string;
+  params: { color?: string | null; shift?: string; scale?: number | null };
+}
+
+export interface AudioClip {
+  id: string;
+  asset: string;
+  start: number;
+  trim: number;
+  duration: number;
+  volume: number;
+}
+
+export interface Slide {
+  id: string;
+  title: string;
+  notes: string;
+  objects: SlideObject[];
+  timeline: TimelineItem[];
+  audio: AudioClip[];
+  duration: 'auto' | number;
+}
+
+export type Aspect = '16:9' | '9:16';
+export type Resolution = '720p' | '1080p';
+
+export interface ProjectDocument {
+  version: 1;
+  settings: { aspect: Aspect; resolution: string; fps: number; background: string };
+  slides: Slide[];
+}
+
+export interface Asset {
+  id: string;
+  project_id: string;
+  name: string;
+  duration: number;
+  size: number;
+  created_at: string;
+  url: string;
+}
+
+export interface ImportIssue {
+  code: string;
+  line: number;
+  detail: string;
+}
+
+export interface ProjectSummary {
+  id: string;
+  title: string;
+  visibility: Visibility;
+  owner_id: number;
+  owner_name: string;
+  is_owner: boolean;
+  revision: number;
+  updated_at: string;
+  aspect: Aspect;
+}
+
+export interface Project extends ProjectSummary {
+  document: ProjectDocument;
+}
+
+export type RenderStatus = 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
+
+export interface RenderJob {
+  id: string;
+  project_id: string;
+  kind: 'slide' | 'export';
+  slide_id: string;
+  quality: string;
+  progress: number;
+  status: RenderStatus;
+  error: string | null;
+  video_url: string | null;
+  queue_position: number | null;
+}
+
+export interface LatexError {
+  code: string;
+  position: number;
+  detail: string;
+}
+
+export interface Invite {
+  id: number;
+  email: string | null;
+  role: string;
+  created_at: string;
+  expires_at: string;
+  used: boolean;
+  token: string | null;
+}
+
+export interface AdminUser {
+  id: number;
+  email: string;
+  display_name: string;
+  role: 'admin' | 'tutor';
+  is_active: boolean;
+  created_at: string;
+}
+
+export class ApiError extends Error {
+  constructor(
+    public status: number,
+    public code: string,
+    public detail: unknown,
+  ) {
+    super(code);
+  }
+}
+
+async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const headers: Record<string, string> = { 'X-Maniroc': '1' };
+  const raw = body instanceof Blob;
+  if (body !== undefined) headers['Content-Type'] = raw ? body.type || 'application/octet-stream' : 'application/json';
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      method,
+      headers,
+      body: body === undefined ? undefined : raw ? body : JSON.stringify(body),
+      credentials: 'same-origin',
+    });
+  } catch {
+    throw new ApiError(0, 'network', null);
+  }
+  if (res.status === 204) return undefined as T;
+  const data = await res.json().catch(() => null);
+  if (!res.ok) {
+    const d = data?.detail;
+    const code = typeof d === 'string' ? d : typeof d?.code === 'string' ? d.code : `http_${res.status}`;
+    throw new ApiError(res.status, code, d);
+  }
+  return data as T;
+}
+
+export const api = {
+  me: () => request<User>('GET', '/api/auth/me'),
+  login: (email: string, password: string) => request<User>('POST', '/api/auth/login', { email, password }),
+  logout: () => request<void>('POST', '/api/auth/logout'),
+  updateMe: (patch: { display_name?: string }) => request<User>('PATCH', '/api/auth/me', patch),
+  inviteInfo: (token: string) => request<{ email: string | null }>('GET', `/api/auth/invite/${encodeURIComponent(token)}`),
+  register: (body: { token: string; email: string; display_name: string; password: string; locale: Locale }) =>
+    request<User>('POST', '/api/auth/register', body),
+
+  projects: (scope: 'mine' | 'team' | 'all' = 'all') => request<ProjectSummary[]>('GET', `/api/projects?scope=${scope}`),
+  createProject: (title: string, aspect: Aspect) => request<Project>('POST', '/api/projects', { title, aspect }),
+  importProject: (body: { latex: string; title?: string; aspect?: Aspect }) =>
+    request<Project>('POST', '/api/projects/import', body),
+  project: (id: string) => request<Project>('GET', `/api/projects/${id}`),
+  updateProject: (
+    id: string,
+    body: { revision: number; title?: string; visibility?: Visibility; document?: ProjectDocument },
+  ) => request<Project>('PUT', `/api/projects/${id}`, body),
+  deleteProject: (id: string) => request<void>('DELETE', `/api/projects/${id}`),
+
+  render: (projectId: string, slideId: string, quality: 'draft' | 'final' = 'draft') =>
+    request<RenderJob>('POST', `/api/projects/${projectId}/renders`, { slide_id: slideId, quality }),
+  renderStatus: (jobId: string) => request<RenderJob>('GET', `/api/renders/${jobId}`),
+  cancelRender: (jobId: string) => request<RenderJob>('POST', `/api/renders/${jobId}/cancel`),
+  exportProject: (projectId: string, resolution: Resolution) =>
+    request<RenderJob>('POST', `/api/projects/${projectId}/exports`, { resolution }),
+  latestExport: (projectId: string) => request<RenderJob | null>('GET', `/api/projects/${projectId}/exports/latest`),
+
+  assets: (projectId: string) => request<Asset[]>('GET', `/api/projects/${projectId}/assets`),
+  uploadAsset: (projectId: string, file: Blob, name: string) =>
+    request<Asset>('POST', `/api/projects/${projectId}/assets?name=${encodeURIComponent(name.slice(0, 120))}`, file),
+  deleteAsset: (assetId: string) => request<void>('DELETE', `/api/assets/${assetId}`),
+
+  checkLatex: (latex: string, mode: 'math' | 'text' = 'math') =>
+    request<{ errors: LatexError[] }>('POST', '/api/latex/check', { latex, mode }),
+
+  invites: () => request<Invite[]>('GET', '/api/admin/invites'),
+  createInvite: (body: { email?: string; days: number }) => request<Invite>('POST', '/api/admin/invites', body),
+  revokeInvite: (id: number) => request<void>('DELETE', `/api/admin/invites/${id}`),
+  users: () => request<AdminUser[]>('GET', '/api/admin/users'),
+  updateUser: (id: number, patch: { is_active?: boolean }) => request<AdminUser>('PATCH', `/api/admin/users/${id}`, patch),
+};

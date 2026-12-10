@@ -1,0 +1,42 @@
+% Exemple de cours au format Maniroc.
+% Importez ce fichier depuis « Projets > Nouveau projet > Importer un fichier LaTeX ».
+
+\title{Les sommes de Riemann}
+\format{16:9}   % ou \format{reel} pour une vidéo verticale (Instagram, TikTok)
+
+\section{Les sommes de Riemann}
+
+\begin{slide}{L'idée}
+On veut calculer l'aire sous la courbe d'une fonction $f$ continue sur $[a,b]$.
+
+\pause
+On découpe $[a,b]$ en $n$ intervalles de même longueur :
+\[ h = \frac{b-a}{n}, \qquad x_k = a + k\,h \]
+\emphasize{Circumscribe}
+
+\note{Rappeler d'abord le dessin de l'aire sous la courbe, puis expliquer le découpage.}
+\end{slide}
+
+\begin{slide}{Définition}
+\begin{definition}
+La somme de Riemann à gauche de $f$ est
+\[ S_n = \frac{b-a}{n} \sum_{k=0}^{n-1} f(x_k) \]
+\end{definition}
+
+\begin{itemize}
+  \item chaque terme est l'aire d'un rectangle ;
+  \item plus $n$ est grand, meilleure est l'approximation.
+\end{itemize}
+\end{slide}
+
+\begin{slide}{Théorème}
+\begin{theorem}
+Si $f$ est continue sur $[a,b]$, alors
+\[ \lim_{n \to +\infty} S_n = \int_a^b f(x)\,\mathrm{d}x \]
+\end{theorem}
+\emphasize{Indicate}
+
+\wait{2}
+\effect{GrowFromCenter}
+\[ \boxed{\int_a^b f(x)\,\mathrm{d}x \approx \frac{b-a}{n} \sum_{k=0}^{n-1} f(x_k)} \]
+\end{slide}
