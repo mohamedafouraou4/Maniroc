@@ -136,7 +136,10 @@ Nothing is compiled as is: each paragraph and formula is checked by the same all
 
 ## 9. Tutors and sharing
 
-- **Roles:** `admin` (invites tutors, manages accounts), `tutor`.
+- **Roles:** `admin` (invites tutors, manages accounts, makes password reset links), `tutor`. The
+  account with the `MANIROC_ADMIN_EMAIL` email is the main admin: created on the server only, and
+  other admins cannot demote, deactivate or reset it.
+- **Forgotten passwords:** no email is sent; an admin makes a one-time link (48 h) and sends it.
 - **Project visibility** (project settings):
   - `private` — only the owner.
   - `team` — all tutors can view the project, its renders and exports (read-only).

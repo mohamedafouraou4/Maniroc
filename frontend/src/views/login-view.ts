@@ -78,6 +78,7 @@ export class LoginView extends LitElement {
             : null}
           <cds-button ?disabled=${this.busy} @click=${this.submit}>${this.busy ? t('loading') : t('sign_in')}</cds-button>
         </form>
+        <p class="muted">${t('forgot_password')}</p>
       </div>
     `;
   }

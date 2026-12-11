@@ -1,7 +1,9 @@
 """Admin command line:  python -m maniroc.cli <command>
 
-  create-admin --email E --name N   create the first admin (asks for a password)
-  invite [--email E] [--days 7]     print a sign-up link for a tutor
+  create-admin --name N [--email E]   create an admin (asks for a password); the email
+                                      defaults to the main admin (MANIROC_ADMIN_EMAIL)
+  invite [--email E] [--days 7]       print a sign-up link for a tutor
+  reset-link [--email E]              print a password reset link (default: the main admin)
 """
 
 from __future__ import annotations
@@ -13,17 +15,24 @@ from datetime import timedelta
 
 from sqlalchemy import select
 
+from .config import get_settings
 from .db import get_sessionmaker, init_db
 from .models import Invite, User, utcnow
 from .security import MIN_PASSWORD_LENGTH, hash_password, new_token, token_hash
 
 
-def create_admin(email: str, name: str) -> int:
-    email = email.strip().lower()
+def create_admin(email: str | None, name: str) -> int:
+    email = (email or get_settings().main_admin_email).strip().lower()
     with get_sessionmaker()() as db:
-        if db.scalar(select(User).where(User.email == email)):
-            print(f"A user with email {email} already exists.", file=sys.stderr)
-            return 1
+        existing = db.scalar(select(User).where(User.email == email))
+        if existing is not None:
+            if existing.role == "admin" and existing.is_active:
+                print(f"{email} is already an admin.", file=sys.stderr)
+                return 1
+            existing.role, existing.is_active = "admin", True
+            db.commit()
+            print(f"{email} already had an account: it is now an active admin (password unchanged).")
+            return 0
         while True:
             pw = getpass.getpass(f"Password (at least {MIN_PASSWORD_LENGTH} characters): ")
             if len(pw) < MIN_PASSWORD_LENGTH:
@@ -53,16 +62,33 @@ def invite(email: str | None, days: int, base_url: str) -> int:
     return 0
 
 
+def reset_link(email: str | None, base_url: str) -> int:
+    from .api.admin import make_reset_link
+
+    email = (email or get_settings().main_admin_email).strip().lower()
+    with get_sessionmaker()() as db:
+        user = db.scalar(select(User).where(User.email == email))
+        if user is None or not user.is_active:
+            print(f"No active account with email {email}.", file=sys.stderr)
+            return 1
+        token, _ = make_reset_link(db, user, user)
+    print(f"{base_url.rstrip('/')}/#/reset/{token}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="maniroc")
     sub = p.add_subparsers(dest="cmd", required=True)
     a = sub.add_parser("create-admin")
-    a.add_argument("--email", required=True)
+    a.add_argument("--email")
     a.add_argument("--name", required=True)
     i = sub.add_parser("invite")
     i.add_argument("--email")
     i.add_argument("--days", type=int, default=7)
     i.add_argument("--base-url", default="http://localhost:8000")
+    r = sub.add_parser("reset-link")
+    r.add_argument("--email")
+    r.add_argument("--base-url", default="http://localhost:8000")
     sub.add_parser("init-db")
     args = p.parse_args(argv)
     init_db()
@@ -70,6 +96,8 @@ def main(argv: list[str] | None = None) -> int:
         return create_admin(args.email, args.name)
     if args.cmd == "invite":
         return invite(args.email, args.days, args.base_url)
+    if args.cmd == "reset-link":
+        return reset_link(args.email, args.base_url)
     print("Database ready.")
     return 0
 

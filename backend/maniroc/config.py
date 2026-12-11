@@ -10,6 +10,7 @@ from pathlib import Path
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 PROJECT_DIR = BACKEND_DIR.parent
+DEFAULT_ADMIN_EMAIL = "mohamed.afouraou4@gmail.com"
 
 
 def _bool(name: str, default: bool) -> bool:
@@ -40,6 +41,8 @@ class Settings:
     max_active_jobs_per_user: int
     max_upload_mb: int
     frontend_dist: Path
+    # The main admin: always admin, and other admins cannot demote or deactivate it.
+    main_admin_email: str
 
     @property
     def jobs_dir(self) -> Path:
@@ -74,4 +77,5 @@ def get_settings() -> Settings:
         max_active_jobs_per_user=_int("MANIROC_MAX_ACTIVE_JOBS", 4),
         max_upload_mb=_int("MANIROC_MAX_UPLOAD_MB", 50),
         frontend_dist=Path(os.environ.get("MANIROC_FRONTEND_DIST", PROJECT_DIR / "frontend" / "dist")),
+        main_admin_email=os.environ.get("MANIROC_ADMIN_EMAIL", DEFAULT_ADMIN_EMAIL).strip().lower(),
     )

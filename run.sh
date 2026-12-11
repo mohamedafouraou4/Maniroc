@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run Maniroc locally with one command:   ./run.sh
 #
-# First run: installs the Python and npm dependencies and asks for the first admin account.
+# First run: installs the Python and npm dependencies and creates the main admin account.
 # Every run: rebuilds the frontend if its sources changed, then starts the web server and
 # one render worker together. Ctrl+C stops both.
 #
@@ -53,18 +53,23 @@ if [[ ! -f "$dist_index" ]] || [[ -n "$(find "$FRONTEND/src" "$FRONTEND/index.ht
   (cd "$FRONTEND" && npm run --silent build >/dev/null)
 fi
 
-# ---- first admin --------------------------------------------------------------------
+# ---- main admin ---------------------------------------------------------------------
+# The main admin's email is MANIROC_ADMIN_EMAIL (default in backend/maniroc/config.py).
+# If that account does not exist yet, create it now.
 cd "$BACKEND"
-users="$("$PY" -c 'from sqlalchemy import func, select
+admin_state="$("$PY" -c 'from sqlalchemy import select
+from maniroc.config import get_settings
 from maniroc.db import get_sessionmaker, init_db
 from maniroc.models import User
 init_db()
-with get_sessionmaker()() as db: print(db.scalar(select(func.count()).select_from(User)))')"
-if [[ "$users" == "0" ]]; then
-  say "No account yet: create the admin account"
-  read -rp "Your email: " email
+email = get_settings().main_admin_email
+with get_sessionmaker()() as db:
+    u = db.scalar(select(User).where(User.email == email))
+print("ok" if u and u.role == "admin" and u.is_active else "missing", email)')"
+if [[ "$admin_state" == missing* ]]; then
+  say "Create the main admin account (${admin_state#missing })"
   read -rp "Your name: " name
-  "$PY" -m maniroc.cli create-admin --email "$email" --name "$name"
+  "$PY" -m maniroc.cli create-admin --name "$name"
 fi
 
 # ---- start server and worker ----------------------------------------------------------

@@ -8,7 +8,8 @@ After installing the system packages (section 1), run from the project root:
 ./run.sh
 ```
 
-The first run installs the Python and npm dependencies and asks for the admin account.
+The first run installs the Python and npm dependencies and creates the main admin account
+(email `MANIROC_ADMIN_EMAIL`; it asks for your name and a password).
 Every run rebuilds the frontend if it changed, then starts the web server and one render
 worker at http://127.0.0.1:8000. Ctrl+C stops both. Use `PORT=9000 ./run.sh` for another port.
 
@@ -40,10 +41,11 @@ python3 -m venv .venv
 .venv/bin/python -m pytest            # tests
 ```
 
-Create the first admin, then start the API server and one render worker (two terminals):
+Create the main admin (email `MANIROC_ADMIN_EMAIL`, see the settings table), then start the API
+server and one render worker (two terminals):
 
 ```
-.venv/bin/python -m maniroc.cli create-admin --email you@example.com --name "Your name"
+.venv/bin/python -m maniroc.cli create-admin --name "Your name"
 MANIROC_SECURE_COOKIES=0 .venv/bin/uvicorn maniroc.main:app --port 8000
 .venv/bin/python -m maniroc.render.worker
 ```
@@ -67,7 +69,26 @@ Admins invite from the **Administration** page, or from the command line:
 .venv/bin/python -m maniroc.cli invite --email tutor@example.com --base-url http://localhost:8000
 ```
 
-The printed link is shown once; send it to the tutor.
+The printed link is shown once; send it to the tutor. The **Rôle** field (or an invitation with
+the admin role) lets you invite another admin, and **Rendre admin / Rendre tuteur** changes the
+role of an existing account.
+
+## 5. Forgotten passwords
+
+The site sends no email. An admin makes a reset link and sends it themselves (WhatsApp, email…):
+
+- **Administration → Comptes → Lien mot de passe** on the tutor's row. The link is valid 48 hours,
+  works once, and replaces any older link for that account. Using it signs the account out
+  everywhere and signs the tutor in with the new password.
+- If the main admin is locked out, from the server:
+  `.venv/bin/python -m maniroc.cli reset-link --base-url https://your-site` (add `--email E` for
+  another account).
+
+## 6. The main admin
+
+The account whose email is `MANIROC_ADMIN_EMAIL` is the main admin. Other admins cannot demote it,
+deactivate it or make a reset link for it, and nobody can sign up with that email: it is created
+on the server only (`run.sh` or `create-admin`). All other admins have equal rights.
 
 ## Settings (environment variables)
 
@@ -75,6 +96,7 @@ The printed link is shown once; send it to the tutor.
 |---|---|---|
 | `MANIROC_DATA_DIR` | `backend/data` | Database, render cache, job folders |
 | `MANIROC_DATABASE_URL` | SQLite in the data dir | Any SQLAlchemy URL |
+| `MANIROC_ADMIN_EMAIL` | `mohamed.afouraou4@gmail.com` | Email of the main admin (section 6) |
 | `MANIROC_SECURE_COOKIES` | `1` | Secure flag on the session cookie |
 | `MANIROC_SESSION_DAYS` | `14` | Session lifetime |
 | `MANIROC_ALLOW_UNSANDBOXED` | `0` | Render without bubblewrap (development only) |

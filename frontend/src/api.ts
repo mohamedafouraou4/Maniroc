@@ -143,7 +143,11 @@ export interface AdminUser {
   role: 'admin' | 'tutor';
   is_active: boolean;
   created_at: string;
+  /** The main admin: other admins cannot demote, deactivate or reset it. */
+  is_main_admin: boolean;
 }
+
+export type Role = 'admin' | 'tutor';
 
 export class ApiError extends Error {
   constructor(
@@ -188,6 +192,8 @@ export const api = {
   inviteInfo: (token: string) => request<{ email: string | null }>('GET', `/api/auth/invite/${encodeURIComponent(token)}`),
   register: (body: { token: string; email: string; display_name: string; password: string; locale: Locale }) =>
     request<User>('POST', '/api/auth/register', body),
+  resetInfo: (token: string) => request<{ email: string }>('GET', `/api/auth/reset/${encodeURIComponent(token)}`),
+  resetPassword: (token: string, password: string) => request<User>('POST', '/api/auth/reset', { token, password }),
 
   projects: (scope: 'mine' | 'team' | 'all' = 'all') => request<ProjectSummary[]>('GET', `/api/projects?scope=${scope}`),
   createProject: (title: string, aspect: Aspect) => request<Project>('POST', '/api/projects', { title, aspect }),
@@ -217,8 +223,10 @@ export const api = {
     request<{ errors: LatexError[] }>('POST', '/api/latex/check', { latex, mode }),
 
   invites: () => request<Invite[]>('GET', '/api/admin/invites'),
-  createInvite: (body: { email?: string; days: number }) => request<Invite>('POST', '/api/admin/invites', body),
+  createInvite: (body: { email?: string; days: number; role: Role }) => request<Invite>('POST', '/api/admin/invites', body),
   revokeInvite: (id: number) => request<void>('DELETE', `/api/admin/invites/${id}`),
   users: () => request<AdminUser[]>('GET', '/api/admin/users'),
-  updateUser: (id: number, patch: { is_active?: boolean }) => request<AdminUser>('PATCH', `/api/admin/users/${id}`, patch),
+  updateUser: (id: number, patch: { is_active?: boolean; role?: Role }) => request<AdminUser>('PATCH', `/api/admin/users/${id}`, patch),
+  createResetLink: (id: number) =>
+    request<{ token: string; expires_at: string }>('POST', `/api/admin/users/${id}/reset-link`),
 };

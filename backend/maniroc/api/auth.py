@@ -1,4 +1,4 @@
-"""Sign in, sign out, invite-only registration, profile."""
+"""Sign in, sign out, invite-only registration, password reset links, profile."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from ..config import get_settings
 from ..db import get_db
 from ..deps import SESSION_COOKIE, current_user
-from ..models import AuthSession, Invite, User, utcnow
+from ..models import AuthSession, Invite, PasswordReset, User, utcnow
 from ..security import (
     MIN_PASSWORD_LENGTH,
     email_throttle,
@@ -60,6 +60,11 @@ class RegisterIn(BaseModel):
 class ProfileIn(BaseModel):
     display_name: Annotated[str, Field(min_length=1, max_length=80)] | None = None
     locale: Locale | None = None
+
+
+class ResetIn(BaseModel):
+    token: Annotated[str, Field(min_length=10, max_length=100)]
+    password: Password
 
 
 class PasswordIn(BaseModel):
@@ -164,6 +169,9 @@ def register(body: RegisterIn, response: Response, db: Session = Depends(get_db)
     email = body.email.strip().lower()
     if invite.email and invite.email != email:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "invite_email_mismatch")
+    # Sign-up does not prove who owns an email: the main admin account is made on the server only.
+    if email == get_settings().main_admin_email:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "email_reserved")
     if db.scalar(select(User).where(User.email == email)):
         raise HTTPException(status.HTTP_409_CONFLICT, "email_taken")
     user = User(email=email, display_name=body.display_name.strip(),
@@ -172,5 +180,36 @@ def register(body: RegisterIn, response: Response, db: Session = Depends(get_db)
     db.flush()
     invite.used_at, invite.used_by = utcnow(), user.id
     db.commit()
+    _start_session(db, response, user)
+    return UserOut.of(user)
+
+
+def _valid_reset(db: Session, token: str) -> tuple[PasswordReset, User]:
+    reset = db.scalar(select(PasswordReset).where(PasswordReset.token_hash == token_hash(token)))
+    user = db.get(User, reset.user_id) if reset else None
+    if (reset is None or user is None or not user.is_active or reset.used_at is not None
+            or _aware(reset.expires_at) <= utcnow()):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "reset_invalid")
+    return reset, user
+
+
+class ResetInfo(BaseModel):
+    email: str
+
+
+@router.get("/reset/{token}", response_model=ResetInfo)
+def reset_info(token: str, db: Session = Depends(get_db)):
+    return ResetInfo(email=_valid_reset(db, token)[1].email)
+
+
+@router.post("/reset", response_model=UserOut)
+def reset_password(body: ResetIn, response: Response, db: Session = Depends(get_db)):
+    reset, user = _valid_reset(db, body.token)
+    user.password_hash = hash_password(body.password)
+    reset.used_at = utcnow()
+    # Whoever knew the old password is signed out everywhere.
+    db.execute(delete(AuthSession).where(AuthSession.user_id == user.id))
+    db.commit()
+    email_throttle.reset(user.email)
     _start_session(db, response, user)
     return UserOut.of(user)

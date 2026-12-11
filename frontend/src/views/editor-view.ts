@@ -43,6 +43,7 @@ import '@spectrum-web-components/icons-workflow/icons/sp-icon-text-add.js';
 import '@spectrum-web-components/icons-workflow/icons/sp-icon-undo.js';
 import '@spectrum-web-components/icons-workflow/icons/sp-icon-zoom-in.js';
 import '@spectrum-web-components/icons-workflow/icons/sp-icon-zoom-out.js';
+import '../editor/context-menu';
 import '../editor/inspector';
 import '../editor/stage';
 import '../editor/timeline';
@@ -62,7 +63,10 @@ import {
   type Visibility,
 } from '../api';
 import type { DocEdit } from '../editor/inspector';
+import { cloneSlides, copyObjects, memoryClip, objectFromText, pasteObjects, readClip, rememberClip, writeClip, type Clip } from '../editor/clipboard';
+import type { MenuItems } from '../editor/context-menu';
 import { History } from '../editor/history';
+import type { EditorStage } from '../editor/stage';
 import {
   clampClipDuration,
   clampClipStart,
@@ -79,7 +83,6 @@ import {
   newMath,
   newSlide,
   newText,
-  randomSlideId,
   slideLength,
 } from '../editor/model';
 import type { Selection } from '../editor/timeline';
@@ -115,7 +118,7 @@ interface EditorToast {
   variant: ToastVariant;
 }
 
-function isTyping(e: KeyboardEvent): boolean {
+function isTyping(e: Event): boolean {
   return e.composedPath().some((el) => {
     const tag = (el as HTMLElement).tagName?.toLowerCase();
     return tag === 'input' || tag === 'textarea' || tag === 'sp-textfield' || tag === 'sp-number-field' || tag === 'sp-picker';
@@ -147,6 +150,8 @@ export class EditorView extends LitElement {
     exportJob: { state: true },
     exportRes: { state: true },
     toasts: { state: true },
+    selectedSlides: { state: true },
+    menu: { state: true },
   };
   declare projectId: string;
   declare user: User;
@@ -173,6 +178,11 @@ export class EditorView extends LitElement {
   declare exportJob: RenderJob | null;
   declare exportRes: Resolution;
   declare toasts: EditorToast[];
+  /** Slides selected in the list (Ctrl/Shift+click), by id; the current slide is always one of them. */
+  declare selectedSlides: string[];
+  declare menu: { x: number; y: number; items: MenuItems } | null;
+  /** Where the last click was: copy, paste and Delete act on slides or on the canvas accordingly. */
+  private focusArea: 'slides' | 'stage' = 'stage';
 
   private history = new History<ProjectDocument>();
   private saveTimer?: number;
@@ -315,6 +325,10 @@ export class EditorView extends LitElement {
     .slide-btn[aria-current='true'] {
       background: var(--spectrum-gray-200);
       color: var(--spectrum-gray-900);
+    }
+    .slide-btn.chosen {
+      box-shadow: inset 3px 0 0 var(--spectrum-accent-visual-color, #4b75ff);
+      background: var(--spectrum-gray-200);
     }
     .slide-btn .n {
       color: var(--spectrum-gray-600);
@@ -488,16 +502,24 @@ export class EditorView extends LitElement {
     this.exportJob = null;
     this.exportRes = '1080p';
     this.toasts = [];
+    this.selectedSlides = [];
+    this.menu = null;
   }
 
   connectedCallback() {
     super.connectedCallback();
     window.addEventListener('keydown', this.onKey);
+    window.addEventListener('copy', this.onCopy);
+    window.addEventListener('cut', this.onCut);
+    window.addEventListener('paste', this.onPaste);
     window.addEventListener('maniroc-toast', this.onToast as EventListener);
   }
 
   disconnectedCallback() {
     window.removeEventListener('keydown', this.onKey);
+    window.removeEventListener('copy', this.onCopy);
+    window.removeEventListener('cut', this.onCut);
+    window.removeEventListener('paste', this.onPaste);
     window.removeEventListener('maniroc-toast', this.onToast as EventListener);
     const pending = this.dirty;
     this.stopRecording(true);
@@ -601,6 +623,7 @@ export class EditorView extends LitElement {
   private restore(doc: ProjectDocument) {
     this.doc = doc;
     this.slideIndex = Math.min(this.slideIndex, doc.slides.length - 1);
+    this.selectedSlides = [doc.slides[this.slideIndex].id];
     this.scheduleSave();
   }
 
@@ -608,9 +631,43 @@ export class EditorView extends LitElement {
     if (this.recording) return; // the recording belongs to the slide shown
     this.pause();
     this.slideIndex = i;
+    this.selectedSlides = this.doc?.slides[i] ? [this.doc.slides[i].id] : [];
     this.selection = null;
     this.time = 0;
     this.errorOpen = false;
+  }
+
+  /** Click in the slide list: alone, with Ctrl (add/remove one) or with Shift (a range). */
+  private clickSlide(e: MouseEvent, i: number) {
+    const slides = this.doc!.slides;
+    const id = slides[i].id;
+    if (e.shiftKey) {
+      const [a, b] = [Math.min(this.slideIndex, i), Math.max(this.slideIndex, i)];
+      const range = slides.slice(a, b + 1).map((s) => s.id);
+      this.selectSlide(i);
+      this.selectedSlides = range;
+    } else if (e.ctrlKey || e.metaKey) {
+      const chosen = this.chosenSlides().map((s) => s.id);
+      if (chosen.includes(id) && chosen.length > 1) {
+        const rest = chosen.filter((x) => x !== id);
+        if (i === this.slideIndex) this.selectSlide(slides.findIndex((s) => s.id === rest[0]));
+        this.selectedSlides = rest;
+      } else {
+        this.selectSlide(i);
+        this.selectedSlides = [...chosen.filter((x) => x !== id), id];
+      }
+    } else {
+      this.selectSlide(i);
+    }
+  }
+
+  /** Selected slides in document order (at least the current one). */
+  private chosenSlides(): Slide[] {
+    const slides = this.doc?.slides ?? [];
+    const ids = new Set(this.selectedSlides);
+    const out = slides.filter((s) => ids.has(s.id));
+    const current = slides[this.slideIndex];
+    return out.length ? out : current ? [current] : [];
   }
 
   private addSlide() {
@@ -621,10 +678,25 @@ export class EditorView extends LitElement {
   }
 
   private duplicateSlide() {
-    if (!this.doc || this.doc.slides.length >= MAX_SLIDES) return;
-    const at = this.slideIndex + 1;
-    this.mutate('dup-slide', (d, s) => d.slides.splice(at, 0, { ...structuredClone(s), id: randomSlideId() }));
+    if (!this.doc) return;
+    this.insertSlides(this.chosenSlides(), 'dup-slide');
+  }
+
+  /** Put copies of slides after the last selected one and select them. */
+  private insertSlides(source: Slide[], key: string) {
+    if (!this.doc || !this.canEdit || !source.length) return;
+    if (this.doc.slides.length + source.length > MAX_SLIDES) {
+      toast(t('too_many_slides', { max: MAX_SLIDES }), 'negative');
+      return;
+    }
+    const { slides, droppedAudio } = cloneSlides(source, new Set(this.assets.map((a) => a.id)));
+    const chosen = new Set(this.chosenSlides().map((s) => s.id));
+    const last = this.doc.slides.reduce((m, s, i) => (chosen.has(s.id) ? i : m), this.slideIndex);
+    const at = last + 1;
+    this.mutate(key, (d) => d.slides.splice(at, 0, ...slides));
     this.selectSlide(at);
+    this.selectedSlides = slides.map((s) => s.id);
+    if (droppedAudio) toast(t('paste_audio_dropped'), 'info');
   }
 
   private moveSlide(by: -1 | 1) {
@@ -638,25 +710,62 @@ export class EditorView extends LitElement {
     this.slideIndex = to;
   }
 
+  /** Delete the selected slides (a project keeps at least one). */
   private deleteSlide() {
-    if (!this.doc || this.doc.slides.length <= 1) return;
-    const at = this.slideIndex;
-    this.mutate('delete-slide', (d) => d.slides.splice(at, 1));
-    this.selectSlide(Math.max(0, at - 1));
+    if (!this.doc) return;
+    const gone = new Set(this.chosenSlides().map((s) => s.id));
+    if (gone.size >= this.doc.slides.length) {
+      toast(t('keep_one_slide'), 'negative');
+      return;
+    }
+    const first = this.doc.slides.findIndex((s) => gone.has(s.id));
+    this.mutate('delete-slide', (d) => {
+      d.slides = d.slides.filter((s) => !gone.has(s.id));
+    });
+    this.selectSlide(Math.max(0, Math.min(first - 1, this.doc.slides.length - 1)));
+    if (gone.size > 1) toast(t('slides_deleted', { n: gone.size }), 'info');
   }
 
-  private addObject(kind: 'math' | 'text') {
+  /** Add a formula or text (at a point of the frame, or the centre) with an entrance at the playhead. */
+  private addObject(kind: 'math' | 'text', at?: { x: number; y: number }, sample?: string): string {
     const slide = this.slide;
-    if (!slide || slide.objects.length >= MAX_OBJECTS || slide.timeline.length >= MAX_ITEMS) return;
-    const at = Math.min(this.time, MAX_SLIDE_SECONDS - 2);
+    if (!slide || !this.canEdit) return '';
+    if (slide.objects.length >= MAX_OBJECTS || slide.timeline.length >= MAX_ITEMS) {
+      toast(t('slide_full'), 'negative');
+      return '';
+    }
+    const time = Math.min(this.time, MAX_SLIDE_SECONDS - 2);
     let id = '';
     this.mutate(`add-${kind}`, (_d, s) => {
-      const obj = kind === 'math' ? newMath(s) : newText(s, this.doc!.settings.aspect);
+      const obj = kind === 'math' ? newMath(s, sample) : newText(s, this.doc!.settings.aspect, sample);
+      if (at) obj.position = [at.x, at.y];
       s.objects.push(obj);
       id = obj.id;
-      s.timeline.push(newItem(s, obj.id, kind === 'math' ? 'Write' : 'FadeIn', at));
+      s.timeline.push(newItem(s, obj.id, kind === 'math' ? 'Write' : 'FadeIn', time));
     });
     if (id) this.selection = { kind: 'object', id };
+    return id;
+  }
+
+  /** Add an object and open its in-place editor with the sample selected, so typing replaces it. */
+  private async addAndEdit(kind: 'math' | 'text', at?: { x: number; y: number }) {
+    if (this.view === 'video') this.view = 'instant';
+    const id = this.addObject(kind, at, kind === 'math' ? 'x^2' : t('new_text_sample'));
+    if (!id) return;
+    await this.updateComplete;
+    this.stage?.startEditing(id, true);
+  }
+
+  private get stage(): EditorStage | null {
+    return this.renderRoot.querySelector('editor-stage');
+  }
+
+  /** Object chosen on the canvas or through one of its effects in the timeline. */
+  private selectedObjectId(): string {
+    const sel = this.selection;
+    if (sel?.kind === 'object') return sel.id;
+    if (sel?.kind === 'item') return this.slide?.timeline.find((a) => a.id === sel.id)?.target ?? '';
+    return '';
   }
 
   private addEffect(objectId: string, effect: string) {
@@ -700,6 +809,202 @@ export class EditorView extends LitElement {
     if (sel.kind === 'object') this.deleteObject(sel.id);
     else if (sel.kind === 'clip') this.deleteClip(sel.id);
     else this.deleteItem(sel.id);
+  }
+
+  // ---- copy and paste ------------------------------------------------------------
+
+  /** What Ctrl+C would copy now: the selected slides (slide list) or the selected object (canvas). */
+  private currentClip(): Clip | null {
+    const slide = this.slide;
+    if (!slide) return null;
+    if (this.focusArea === 'slides') return { kind: 'slides', slides: structuredClone(this.chosenSlides()) };
+    const id = this.selectedObjectId();
+    return id ? copyObjects(slide, [id]) : null;
+  }
+
+  /** Copy and paste are left to the browser in text fields and when text is selected on the page. */
+  private nativeClipboard(e: ClipboardEvent): boolean {
+    return isTyping(e) || !!window.getSelection()?.toString() || !!this.menu || !this.doc;
+  }
+
+  private onCopy = (e: ClipboardEvent) => {
+    if (this.nativeClipboard(e)) return;
+    const clip = this.currentClip();
+    if (!clip) return;
+    e.preventDefault();
+    writeClip(e, clip);
+  };
+
+  private onCut = (e: ClipboardEvent) => {
+    if (this.nativeClipboard(e) || !this.canEdit) return;
+    const clip = this.currentClip();
+    if (!clip) return;
+    e.preventDefault();
+    writeClip(e, clip);
+    this.removeClipSource(clip);
+  };
+
+  private onPaste = (e: ClipboardEvent) => {
+    if (this.nativeClipboard(e) || !this.canEdit) return;
+    const clip = readClip(e);
+    if (!clip) return;
+    e.preventDefault();
+    this.paste(clip);
+  };
+
+  private removeClipSource(clip: Clip) {
+    if (clip.kind === 'slides') this.deleteSlide();
+    else for (const o of clip.objects) this.deleteObject(o.id);
+  }
+
+  /** Copy from a menu: same as Ctrl+C, without a clipboard event. */
+  private copyNow(cut = false) {
+    const clip = this.currentClip();
+    if (!clip) return;
+    rememberClip(clip);
+    if (cut && this.canEdit) this.removeClipSource(clip);
+  }
+
+  /** Paste from a menu: the last copy made here, or else the text on the system clipboard. */
+  private async pasteNow(at?: { x: number; y: number }) {
+    const clip = memoryClip();
+    if (clip) {
+      this.paste(clip, at);
+      return;
+    }
+    try {
+      const text = (await navigator.clipboard.readText()).trim();
+      if (text) this.paste({ kind: 'text', text }, at);
+      else toast(t('paste_empty'), 'info');
+    } catch {
+      toast(t('paste_use_keys'), 'info');
+    }
+  }
+
+  /**
+   * Slides go after the selected ones (whatever was clicked last), objects and text
+   * onto the current slide (at `at` when given: the first object lands there).
+   */
+  private paste(clip: Clip | { kind: 'text'; text: string }, at?: { x: number; y: number }) {
+    const slide = this.slide;
+    if (!slide || !this.doc) return;
+    if (clip.kind === 'slides') {
+      this.insertSlides(clip.slides, 'paste-slides');
+      return;
+    }
+    const aspect = this.doc.settings.aspect;
+    const limits = { objects: MAX_OBJECTS, items: MAX_ITEMS };
+    let added: string[] | null = null;
+    const time = Math.min(this.time, MAX_SLIDE_SECONDS - 2);
+    this.mutate('paste', (_d, s) => {
+      if (clip.kind === 'text') {
+        if (s.objects.length >= limits.objects || s.timeline.length >= limits.items) return;
+        const obj = objectFromText(s, aspect, clip.text);
+        if (at) obj.position = [at.x, at.y];
+        s.objects.push(obj);
+        s.timeline.push(newItem(s, obj.id, obj.type === 'math' ? 'Write' : 'FadeIn', time));
+        added = [obj.id];
+        return;
+      }
+      added = pasteObjects(s, clip, aspect, limits);
+      if (added && at) {
+        // Move the pasted group so its first object sits at the clicked point.
+        const first = s.objects.find((o) => o.id === added![0])!;
+        const [dx, dy] = [at.x - first.position[0], at.y - first.position[1]];
+        for (const o of s.objects.filter((x) => added!.includes(x.id))) {
+          o.position = [Math.round((o.position[0] + dx) * 10) / 10, Math.round((o.position[1] + dy) * 10) / 10];
+        }
+      }
+    });
+    const ids = added as string[] | null;
+    if (!ids?.length) {
+      toast(t('slide_full'), 'negative');
+      return;
+    }
+    if (this.view === 'video') this.view = 'instant';
+    this.focusArea = 'stage';
+    this.selection = { kind: 'object', id: ids[0] };
+    // Pasted LaTeX is checked like typed LaTeX.
+    const current = this.slide!;
+    for (const o of current.objects.filter((x) => ids.includes(x.id))) {
+      this.checkLatex(current.id, o.id, o.type, o.type === 'math' ? o.latex : o.text);
+    }
+  }
+
+  /** Ctrl+D: copies of the selected slides, or of the selected object on the same slide. */
+  private duplicateSelection() {
+    if (!this.canEdit) return;
+    if (this.focusArea === 'slides') {
+      this.duplicateSlide();
+      return;
+    }
+    const clip = this.currentClip();
+    if (clip) this.paste(clip);
+  }
+
+  // ---- right-click menus ------------------------------------------------------------
+
+  private openMenu(x: number, y: number, items: MenuItems) {
+    this.pause();
+    this.menu = { x, y, items };
+  }
+
+  private slideMenu(e: MouseEvent, i: number) {
+    e.preventDefault();
+    this.focusArea = 'slides';
+    const slides = this.doc!.slides;
+    if (!this.chosenSlides().some((s) => s.id === slides[i].id)) this.selectSlide(i);
+    const n = this.chosenSlides().length;
+    const edit = this.canEdit;
+    const items: MenuItems = edit
+      ? [
+          { label: t('add_slide'), run: () => this.addSlide(), disabled: slides.length >= MAX_SLIDES },
+          { label: n > 1 ? t('menu_duplicate_n', { n }) : t('duplicate_slide'), keys: 'Ctrl+D', run: () => this.duplicateSlide(),
+            disabled: slides.length + n > MAX_SLIDES },
+          null,
+          { label: t('menu_copy'), keys: 'Ctrl+C', run: () => this.copyNow() },
+          { label: t('menu_cut'), keys: 'Ctrl+X', run: () => this.copyNow(true), disabled: n >= slides.length },
+          { label: t('menu_paste_after'), keys: 'Ctrl+V', run: () => void this.pasteNow(), disabled: memoryClip()?.kind !== 'slides' },
+          null,
+          { label: t('move_slide_up'), run: () => this.moveSlide(-1), disabled: n > 1 || this.slideIndex === 0 },
+          { label: t('move_slide_down'), run: () => this.moveSlide(1), disabled: n > 1 || this.slideIndex >= slides.length - 1 },
+          null,
+          { label: n > 1 ? t('menu_delete_n', { n }) : t('remove_slide'), keys: t('key_delete'), danger: true,
+            run: () => this.deleteSlide(), disabled: n >= slides.length },
+        ]
+      : [{ label: t('menu_copy'), keys: 'Ctrl+C', run: () => this.copyNow() }];
+    this.openMenu(e.clientX, e.clientY, items);
+  }
+
+  private objectMenu(id: string, x: number, y: number) {
+    this.focusArea = 'stage';
+    const obj = this.slide?.objects.find((o) => o.id === id);
+    if (!obj) return;
+    const items: MenuItems = this.canEdit
+      ? [
+          { label: obj.type === 'math' ? t('menu_edit_formula') : t('menu_edit_text'), keys: t('key_dblclick'),
+            run: () => this.stage?.startEditing(id) },
+          null,
+          { label: t('menu_copy'), keys: 'Ctrl+C', run: () => this.copyNow() },
+          { label: t('menu_cut'), keys: 'Ctrl+X', run: () => this.copyNow(true) },
+          { label: t('menu_paste'), keys: 'Ctrl+V', run: () => void this.pasteNow() },
+          { label: t('menu_duplicate'), keys: 'Ctrl+D', run: () => this.duplicateSelection() },
+          null,
+          { label: t('delete'), keys: t('key_delete'), danger: true, run: () => this.deleteObject(id) },
+        ]
+      : [{ label: t('menu_copy'), keys: 'Ctrl+C', run: () => this.copyNow() }];
+    this.openMenu(x, y, items);
+  }
+
+  private stageMenu(at: { x: number; y: number }, cx: number, cy: number) {
+    this.focusArea = 'stage';
+    if (!this.canEdit) return;
+    this.openMenu(cx, cy, [
+      { label: t('menu_add_text_here'), keys: t('key_dblclick'), run: () => void this.addAndEdit('text', at) },
+      { label: t('menu_add_formula_here'), run: () => void this.addAndEdit('math', at) },
+      null,
+      { label: t('menu_paste_here'), keys: 'Ctrl+V', run: () => void this.pasteNow(at) },
+    ]);
   }
 
   // ---- audio clips -------------------------------------------------------------
@@ -914,6 +1219,11 @@ export class EditorView extends LitElement {
       if (o?.type === 'math') o.latex = value;
       else if (o?.type === 'text') o.text = value;
     });
+    this.checkLatex(slideId, objectId, kind, value);
+  }
+
+  /** Ask the server whether an object's LaTeX is allowed (shortly after the last change). */
+  private checkLatex(slideId: string, objectId: string, kind: 'math' | 'text', value: string) {
     const key = `${slideId}:${objectId}`;
     window.clearTimeout(this.checkTimers.get(key));
     this.checkTimers.set(
@@ -1091,7 +1401,7 @@ export class EditorView extends LitElement {
   }
 
   private onKey = (e: KeyboardEvent) => {
-    if (!this.doc || e.defaultPrevented) return;
+    if (!this.doc || e.defaultPrevented || this.menu) return;
     const mod = e.ctrlKey || e.metaKey;
     const key = e.key.toLowerCase();
     if (mod && (key === 'z' || key === 'y')) {
@@ -1099,6 +1409,11 @@ export class EditorView extends LitElement {
       e.preventDefault();
       if (key === 'y' || e.shiftKey) this.redo();
       else this.undo();
+      return;
+    }
+    if (mod && key === 'd' && !isTyping(e)) {
+      e.preventDefault(); // not the browser's bookmark
+      this.duplicateSelection();
       return;
     }
     if (isTyping(e) || mod || e.altKey) return;
@@ -1119,7 +1434,11 @@ export class EditorView extends LitElement {
         break;
       case 'Delete':
       case 'Backspace':
-        if (this.canEdit && this.selection) {
+        if (!this.canEdit) break;
+        if (this.focusArea === 'slides') {
+          e.preventDefault();
+          this.deleteSlide();
+        } else if (this.selection) {
           e.preventDefault();
           this.deleteSelection();
         }
@@ -1291,10 +1610,17 @@ export class EditorView extends LitElement {
             })
           : nothing}
       </div>
-      <ol class="slide-list">
+      <ol class="slide-list" @pointerdown=${() => (this.focusArea = 'slides')}>
         ${slides.map(
           (s, i) => html`<li>
-            <button class="slide-btn" aria-current=${i === this.slideIndex ? 'true' : 'false'} @click=${() => this.selectSlide(i)}>
+            <button
+              class="slide-btn ${this.selectedSlides.includes(s.id) && this.selectedSlides.length > 1 ? 'chosen' : ''}"
+              aria-current=${i === this.slideIndex ? 'true' : 'false'}
+              aria-pressed=${this.selectedSlides.includes(s.id) ? 'true' : 'false'}
+              title=${t('slide_list_hint')}
+              @click=${(e: MouseEvent) => this.clickSlide(e, i)}
+              @contextmenu=${(e: MouseEvent) => this.slideMenu(e, i)}
+            >
               <span class="n">${i + 1}</span>
               <span class="name" dir="auto">${s.title || t('slide_n', { n: i + 1 })}</span>
               <span class="len">${formatTime(slideLength(s))}</span>
@@ -1314,7 +1640,7 @@ export class EditorView extends LitElement {
               disabled: slides.length >= MAX_SLIDES,
             })}
             ${this.iconButton(t('remove_slide'), html`<sp-icon-delete slot="icon"></sp-icon-delete>`, () => this.deleteSlide(), {
-              disabled: slides.length <= 1,
+              disabled: this.chosenSlides().length >= slides.length,
             })}
           </div>`
         : nothing}
@@ -1339,7 +1665,23 @@ export class EditorView extends LitElement {
         .video=${video}
         .videoTime=${this.time}
         .playing=${this.playing}
+        .invalid=${Object.keys(this.slideLatexErrors(slide))}
+        @pointerdown=${() => (this.focusArea = 'stage')}
         @select-object=${(e: CustomEvent<string>) => (this.selection = e.detail ? { kind: 'object', id: e.detail } : null)}
+        @resize-object=${(e: CustomEvent<{ id: string; scale?: number; width?: number }>) =>
+          this.mutate(`size:${e.detail.id}`, (_d, s) => {
+            const o = s.objects.find((x) => x.id === e.detail.id);
+            if (!o) return;
+            if (e.detail.scale !== undefined) o.scale = e.detail.scale;
+            if (e.detail.width !== undefined && o.type === 'text') o.width = e.detail.width;
+          })}
+        @latex-input=${(e: CustomEvent<{ objectId: string; value: string }>) => this.onLatexInput(e.detail.objectId, e.detail.value)}
+        @edit-done=${(e: CustomEvent<{ id: string; empty: boolean }>) => e.detail.empty && this.deleteObject(e.detail.id)}
+        @add-text-at=${(e: CustomEvent<{ x: number; y: number }>) => void this.addAndEdit('text', e.detail)}
+        @object-menu=${(e: CustomEvent<{ id: string; clientX: number; clientY: number }>) =>
+          this.objectMenu(e.detail.id, e.detail.clientX, e.detail.clientY)}
+        @stage-menu=${(e: CustomEvent<{ x: number; y: number; clientX: number; clientY: number }>) =>
+          this.stageMenu({ x: e.detail.x, y: e.detail.y }, e.detail.clientX, e.detail.clientY)}
         @move-object=${(e: CustomEvent<{ id: string; x: number; y: number }>) =>
           this.mutate(`pos:${e.detail.id}`, (_d, s) => {
             const o = s.objects.find((x) => x.id === e.detail.id);
@@ -1457,6 +1799,7 @@ export class EditorView extends LitElement {
 
   private renderInspector(slide: Slide) {
     return html`      <editor-inspector
+        @pointerdown=${() => (this.focusArea = 'stage')}
         class="inspector"
         .doc=${this.doc}
         .slide=${slide}
@@ -1499,6 +1842,7 @@ export class EditorView extends LitElement {
       ${this.recording ? this.renderRecorder(slide) : this.renderInspector(slide)}
       ${this.renderTools(slide)}
       <editor-timeline
+        @pointerdown=${() => (this.focusArea = 'stage')}
         .slide=${slide}
         .time=${this.time}
         .selection=${this.selection}
@@ -1517,6 +1861,10 @@ export class EditorView extends LitElement {
         @item-resize=${(e: CustomEvent<{ id: string; duration: number; key: string }>) =>
           this.resizeItem(e.detail.id, e.detail.duration, e.detail.key)}
       ></editor-timeline>
+      ${this.menu
+        ? html`<editor-context-menu .x=${this.menu.x} .y=${this.menu.y} .items=${this.menu.items}
+            @close=${() => (this.menu = null)}></editor-context-menu>`
+        : nothing}
       <div class="toasts" role="status" aria-live="polite">
         ${this.toasts.map(
           (x) => html`<sp-toast open variant=${x.variant}

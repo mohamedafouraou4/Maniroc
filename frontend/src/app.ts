@@ -7,6 +7,7 @@ import { shared } from './styles';
 import './views/login-view';
 import './views/projects-view';
 import './views/register-view';
+import './views/reset-view';
 
 interface Toast {
   id: number;
@@ -133,7 +134,7 @@ export class ManirocApp extends LitElement {
   /** Send signed-out visitors to the login page, and tutors away from admin pages. */
   private guard() {
     if (!this.ready) return;
-    const publicRoute = this.route.name === 'login' || this.route.name === 'register';
+    const publicRoute = this.route.name === 'login' || this.route.name === 'register' || this.route.name === 'reset';
     if (!this.user && !publicRoute) go('login');
     else if (this.user && this.route.name === 'login') go('projects');
     else if (this.user && this.route.name === 'admin' && this.user.role !== 'admin') go('projects');
@@ -152,6 +153,8 @@ export class ManirocApp extends LitElement {
         return html`<login-view></login-view>`;
       case 'register':
         return html`<register-view .token=${r.token}></register-view>`;
+      case 'reset':
+        return html`<reset-view .token=${r.token}></reset-view>`;
       case 'projects':
         return this.user ? html`<projects-view .user=${this.user}></projects-view>` : nothing;
       case 'editor':

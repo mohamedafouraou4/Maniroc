@@ -160,3 +160,84 @@ def test_active_render_limit(make_user, login, monkeypatch):
 def test_unknown_api_route_is_json_404(app):
     r = TestClient(app).get("/api/nope")
     assert r.status_code == 404 and r.json() == {"detail": "not_found"}
+
+
+MAIN = "mohamed.afouraou4@gmail.com"
+
+
+def test_main_admin_is_protected(make_user, login, app):
+    main = make_user(MAIN, role="admin")
+    make_user("other@x.ma", role="admin")
+    other = login("other@x.ma")
+    users = {u["email"]: u for u in other.get("/api/admin/users").json()}
+    assert users[MAIN]["is_main_admin"] is True and users["other@x.ma"]["is_main_admin"] is False
+    for patch in ({"role": "tutor"}, {"is_active": False}):
+        r = other.patch(f"/api/admin/users/{main.id}", json=patch)
+        assert r.status_code == 403 and r.json()["detail"] == "main_admin_protected"
+    # Nor can another admin take the account over with a reset link.
+    assert other.post(f"/api/admin/users/{main.id}/reset-link").status_code == 403
+    # Nobody can sign up as the main admin with an invitation.
+    token = other.post("/api/admin/invites", json={}).json()["token"]
+    body = {"token": token, "email": MAIN, "display_name": "X", "password": "longpassword1"}
+    r = TestClient(app).post("/api/auth/register", json=body, headers=CSRF)
+    assert r.status_code == 403 and r.json()["detail"] == "email_reserved"
+
+
+def test_admin_can_promote_and_invite_admins(make_user, login, app):
+    make_user("admin@x.ma", role="admin")
+    t = make_user("t@x.ma")
+    admin = login("admin@x.ma")
+    assert admin.patch(f"/api/admin/users/{t.id}", json={"role": "admin"}).json()["role"] == "admin"
+    token = admin.post("/api/admin/invites", json={"role": "admin"}).json()["token"]
+    body = {"token": token, "email": "n@x.ma", "display_name": "N", "password": "longpassword1"}
+    assert TestClient(app).post("/api/auth/register", json=body, headers=CSRF).json()["role"] == "admin"
+
+
+def test_password_reset_link(make_user, login, app):
+    make_user("admin@x.ma", role="admin")
+    t = make_user("t@x.ma")
+    old_session = login("t@x.ma")
+    admin = login("admin@x.ma")
+    first = admin.post(f"/api/admin/users/{t.id}/reset-link").json()["token"]
+    token = admin.post(f"/api/admin/users/{t.id}/reset-link").json()["token"]
+    anon = TestClient(app)
+    # A newer link replaces the older one.
+    assert anon.get(f"/api/auth/reset/{first}").status_code == 404
+    assert anon.get(f"/api/auth/reset/{token}").json() == {"email": "t@x.ma"}
+    short = anon.post("/api/auth/reset", json={"token": token, "password": "short"}, headers=CSRF)
+    assert short.status_code == 422
+    r = anon.post("/api/auth/reset", json={"token": token, "password": "new password 123"}, headers=CSRF)
+    assert r.status_code == 200 and r.json()["email"] == "t@x.ma"
+    # Signed in with the new password, old sessions gone, link single-use.
+    anon.headers.update(CSRF)
+    assert anon.get("/api/auth/me").status_code == 200
+    assert old_session.get("/api/auth/me").status_code == 401
+    login("t@x.ma", "new password 123")
+    again = TestClient(app).post("/api/auth/reset", json={"token": token, "password": "another pass 1"},
+                                 headers=CSRF)
+    assert again.status_code == 404
+
+
+def test_reset_link_rules(make_user, login, app):
+    make_user("admin@x.ma", role="admin")
+    t = make_user("t@x.ma")
+    admin = login("admin@x.ma")
+    tutor = login("t@x.ma")
+    assert tutor.post(f"/api/admin/users/{t.id}/reset-link").status_code == 403
+    token = admin.post(f"/api/admin/users/{t.id}/reset-link").json()["token"]
+    admin.patch(f"/api/admin/users/{t.id}", json={"is_active": False})
+    # A deactivated account cannot use a link, nor get a new one.
+    assert TestClient(app).get(f"/api/auth/reset/{token}").status_code == 404
+    r = admin.post(f"/api/admin/users/{t.id}/reset-link")
+    assert r.status_code == 400 and r.json()["detail"] == "user_inactive"
+
+
+def test_cli_main_admin_and_reset_link(settings, capsys, monkeypatch):
+    from maniroc import cli
+
+    monkeypatch.setattr(cli.getpass, "getpass", lambda _prompt: "a long password")
+    assert cli.main(["create-admin", "--name", "Main"]) == 0
+    assert cli.main(["reset-link"]) == 0
+    link = capsys.readouterr().out.strip().splitlines()[-1]
+    assert link.startswith("http://localhost:8000/#/reset/")
+    assert cli.main(["create-admin", "--name", "Main"]) == 1  # already an admin
