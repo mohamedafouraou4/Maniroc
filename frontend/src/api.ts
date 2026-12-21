@@ -33,7 +33,30 @@ export interface TextObject {
   color: string;
 }
 
-export type SlideObject = MathObject | TextObject;
+/** A TikZ picture (pgfplots allowed); `color` is the default ink. */
+export interface FigureObject {
+  id: string;
+  type: 'figure';
+  tikz: string;
+  position: [number, number];
+  scale: number;
+  color: string;
+}
+
+export type SlideObject = MathObject | TextObject | FigureObject;
+export type ObjectKind = SlideObject['type'];
+
+/** The LaTeX source of an object, whatever its kind. */
+export function objectSource(o: SlideObject): string {
+  return o.type === 'math' ? o.latex : o.type === 'text' ? o.text : o.tikz;
+}
+
+export interface FigurePreview {
+  errors: LatexError[];
+  svg: string | null;
+  width_pt: number;
+  height_pt: number;
+}
 
 export interface TimelineItem {
   id: string;
@@ -42,7 +65,8 @@ export interface TimelineItem {
   start: number;
   duration: number;
   easing: string;
-  params: { color?: string | null; shift?: string; scale?: number | null };
+  /** `into`: for a transform, the object this one becomes. */
+  params: { color?: string | null; shift?: string; scale?: number | null; into?: string | null };
 }
 
 export interface AudioClip {
@@ -219,7 +243,8 @@ export const api = {
     request<Asset>('POST', `/api/projects/${projectId}/assets?name=${encodeURIComponent(name.slice(0, 120))}`, file),
   deleteAsset: (assetId: string) => request<void>('DELETE', `/api/assets/${assetId}`),
 
-  checkLatex: (latex: string, mode: 'math' | 'text' = 'math') =>
+  figurePreview: (tikz: string, color: string) => request<FigurePreview>('POST', '/api/latex/figure', { tikz, color }),
+  checkLatex: (latex: string, mode: ObjectKind = 'math') =>
     request<{ errors: LatexError[] }>('POST', '/api/latex/check', { latex, mode }),
 
   invites: () => request<Invite[]>('GET', '/api/admin/invites'),

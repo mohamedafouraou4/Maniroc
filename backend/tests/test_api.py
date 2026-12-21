@@ -1,3 +1,6 @@
+import shutil
+
+import pytest
 from fastapi.testclient import TestClient
 
 from conftest import CSRF
@@ -241,3 +244,49 @@ def test_cli_main_admin_and_reset_link(settings, capsys, monkeypatch):
     link = capsys.readouterr().out.strip().splitlines()[-1]
     assert link.startswith("http://localhost:8000/#/reset/")
     assert cli.main(["create-admin", "--name", "Main"]) == 1  # already an admin
+
+
+TIKZ = r"\begin{tikzpicture}\draw[->] (0,0) -- (1,0) node[right] {$x$};\end{tikzpicture}"
+
+
+def test_figure_object_saved_and_checked(make_user, login):
+    make_user("a@x.ma")
+    a = login("a@x.ma")
+    p = a.post("/api/projects", json={"title": "Figures"}).json()
+    doc = p["document"]
+    doc["slides"][0]["objects"].append({"id": "f1", "type": "figure", "tikz": TIKZ, "position": [1, 1],
+                                        "scale": 1.5, "color": "#ffcc00"})
+    r = a.put(f"/api/projects/{p['id']}", json={"revision": p["revision"], "document": doc})
+    assert r.status_code == 200, r.text
+    fig = r.json()["document"]["slides"][0]["objects"][-1]
+    assert fig["type"] == "figure" and fig["tikz"] == TIKZ
+    doc["slides"][0]["objects"][-1]["tikz"] = r"\begin{tikzpicture}\node {\input{/etc/passwd}};\end{tikzpicture}"
+    r = a.put(f"/api/projects/{p['id']}", json={"revision": r.json()["revision"], "document": doc})
+    assert r.status_code == 422
+    check = a.post("/api/latex/check", json={"latex": TIKZ, "mode": "figure"}).json()
+    assert check == {"errors": []}
+
+
+def test_figure_preview_rejects_unsafe_without_compiling(make_user, login):
+    make_user("a@x.ma")
+    a = login("a@x.ma")
+    r = a.post("/api/latex/figure", json={"tikz": r"\begin{tikzpicture}\def\x{1}\end{tikzpicture}"}).json()
+    assert r["svg"] is None and r["errors"][0]["code"] == "forbidden_command"
+    assert a.post("/api/latex/figure", json={"tikz": TIKZ, "color": "red"}).status_code == 422
+
+
+@pytest.mark.skipif(not all(shutil.which(b) for b in ("latex", "dvisvgm", "bwrap")), reason="needs latex, dvisvgm, bwrap")
+def test_figure_preview_compiles_in_sandbox(make_user, login, settings):
+    make_user("a@x.ma")
+    a = login("a@x.ma")
+    r = a.post("/api/latex/figure", json={"tikz": TIKZ, "color": "#ffcc00"}).json()
+    assert r["errors"] == [] and r["svg"].lstrip().startswith("<?xml")
+    assert 30 < r["width_pt"] < 60 and r["height_pt"] > 3
+    assert "#fc0" in r["svg"] or "#ffcc00" in r["svg"].lower()  # the default ink
+    # Cached: the second call does not compile again.
+    assert list((settings.cache_dir / "figures").glob("*.json"))
+    assert a.post("/api/latex/figure", json={"tikz": TIKZ, "color": "#ffcc00"}).json() == r
+    # A TeX error comes back as a message, not a server error.
+    bad = a.post("/api/latex/figure", json={"tikz": r"\begin{tikzpicture}\draw[nonsense] (0,0);\end{tikzpicture}"}).json()
+    assert bad["svg"] is None and bad["errors"][0]["code"] == "tikz_error" and "nonsense" in bad["errors"][0]["detail"]
+    assert not any(p.name.startswith("figure-") for p in settings.jobs_dir.iterdir())

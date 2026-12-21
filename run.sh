@@ -29,6 +29,13 @@ fi
 if ! command -v bwrap >/dev/null && [[ "${MANIROC_ALLOW_UNSANDBOXED:-}" != "1" ]]; then
   die "bubblewrap (bwrap) is missing, and renders run only inside its sandbox. Install it: sudo dnf install bubblewrap"
 fi
+# Figures need TikZ; pgfplots only for plots (axis), so its absence is a warning.
+if ! kpsewhich tikz.sty >/dev/null 2>&1; then
+  die "TikZ is missing, and figures need it. Install it: sudo dnf install texlive-pgf"
+fi
+if ! kpsewhich pgfplots.sty >/dev/null 2>&1; then
+  printf '\033[33mWarning: pgfplots is missing: figures with \\begin{axis} will fail. Install it: sudo dnf install texlive-pgfplots\033[0m\n' >&2
+fi
 
 # ---- Python backend -----------------------------------------------------------------
 if [[ ! -x "$PY" ]]; then

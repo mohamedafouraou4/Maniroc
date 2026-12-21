@@ -90,6 +90,7 @@ media/ (cached slide renders, audio assets, exports)
 
 - Positions are `[x, y]` in Manim units (both within ±8). The frame is 14.222 × 8 units in 16:9 and 8 × 14.222 in 9:16.
 - `text` objects are LaTeX text with inline `$…$` math, set in a minipage `width` units wide (whatever the scale).
+- `figure` objects hold one `tikzpicture` (`tikz`, at most 6000 characters; pgfplots `axis` allowed) and a default ink `color`; colours named in the TikZ code are kept. The runtime compiles them on their own (`standalone` with pgf's dvisvgm driver → `latex` → `dvisvgm --no-fonts`), loads the SVG with its own colours and stroke widths, and sizes it like TeX does (1 pt = 0.04981 units, times `scale`). The editor's preview comes from the same compile, through `POST /api/latex/figure` (sandboxed, cached by source and colour, two at a time).
 - Times are in seconds from the slide start. `duration: "auto"` = max(last effect end, last audio clip end, 1 s). A fixed duration is never shorter than the effects.
 - Audio clips reference an uploaded **asset** (`assets` table, file `media/assets/<id>.m4a`). Clips may overlap; they are mixed.
 - `notes` are the narration script, shown while recording; they are not rendered.
@@ -101,11 +102,16 @@ Each effect is a whitelisted Manim animation with typed parameters:
 
 | Group | Effects (Manim class) | Parameters |
 |---|---|---|
-| Enter | Write, Create, FadeIn, GrowFromCenter, DrawBorderThenFill | duration, easing, shift direction |
+| Enter | Write, Create, FadeIn, GrowFromCenter, GrowFromEdge, SpinInFromNothing, SpiralIn, AddTextLetterByLetter, DrawInOrder (Maniroc's own), DrawBorderThenFill | duration, easing, shift direction (GrowFromEdge: the edge) |
 | Exit | Unwrite, Uncreate, FadeOut, ShrinkToCenter | duration, easing, shift direction |
-| Emphasis | Indicate, Circumscribe, Flash, Wiggle, FocusOn, ApplyWave | duration, color, scale |
+| Emphasis | Indicate, Circumscribe, Flash, Wiggle, FocusOn, ApplyWave, Blink, FadeToColor, ShowPassingFlash | duration, color, scale |
+| Transform | TransformMatchingShapes, ReplacementTransform, FadeTransform | duration, easing, `into` (the object it becomes) |
 
-*(later)* Transform and Move effects.
+`DrawInOrder` (the default entrance of figures) draws the parts of an object one after another in source order (a TikZ figure's SVG keeps the order of its code), each for a share of the time proportional to its length: lines are traced, filled shapes fade in. Figures are centred on their TikZ frame (the SVG viewBox), not on their drawing, so figures sharing a `\useasboundingbox` placed at one position line up; the importer stacks consecutive such figures as steps of one drawing.
+
+A transform turns its target into another object of the slide (`params.into`). That object appears through the transform: it has no entrance of its own, comes from one transform only, and its own effects start after the transform ends; the transform is its target's last effect. The runtime builds the Manim transform when its start time is reached (so it reads the source's shape at that moment) and swaps the two objects in the scene when it ends, inside the slide's single `play()`.
+
+Texts and formulas may colour parts with `\textcolor[HTML]{RRGGBB}{…}` or an xcolor base name; the object's colour applies to the rest. The editor writes these when the tutor selects words and picks a colour.
 
 Easing maps to Manim rate functions (`smooth`, `linear`, `rush_into`, `rush_from`, `there_and_back`, `ease_in_out_cubic`, …). Emphasis effects keep Manim's own rate function.
 
@@ -128,7 +134,7 @@ Only the newest draft job per slide, and the newest export per project, is kept:
 
 ## 8. LaTeX import
 
-`backend/maniroc/importer.py` reads the Maniroc format (documented for tutors in `frontend/public/guide/format-latex.md`): `\title`, `\format{16:9|reel}`, `\section` (title slide), `\begin{slide}{Titre}` or Beamer `frame`. Paragraphs, display math (`\[…\]`, `equation`, `align`, …), lists and theorem-like blocks become objects laid out top to bottom, animated one after another; `\pause`, `\wait{s}`, `\effect{…}`, `\emphasize{…}` and `\note{…}` control timing, effects and narration notes. A slide that overflows continues on a "(suite)" slide. Everything outside slides (preamble) is ignored.
+`backend/maniroc/importer.py` reads the Maniroc format (documented for tutors in `frontend/public/guide/format-latex.md`): `\title`, `\format{16:9|reel}`, `\section` (title slide), `\begin{slide}{Titre}` or Beamer `frame`. Paragraphs, display math (`\[…\]`, `equation`, `align`, …), `tikzpicture` figures (alone or in a `figure` float, whose `\caption` becomes an italic text under it), lists and theorem-like blocks become objects laid out top to bottom, animated one after another; `\pause`, `\wait{s}`, `\effect{…}`, `\emphasize{…}` and `\note{…}` control timing, effects and narration notes. A slide that overflows continues on a "(suite)" slide. Everything outside slides (preamble) is ignored.
 
 Nothing is compiled as is: each paragraph and formula is checked by the same allowlist as the editor, and errors are returned with their line numbers.
 
@@ -152,6 +158,7 @@ Nothing is compiled as is: each paragraph and formula is checked by the same all
 - **No Python from users.** The scene is built from validated JSON only.
 - **LaTeX is dangerous on its own** (`\input`, `\write18`, `\openin`, `\catcode`, `\def`, `\csname` can read files or loop forever). Defence in layers:
   1. **Tokenising allowlist:** LaTeX is tokenised (not regex-matched) and only allowlisted math and text-formatting commands and environments pass; macro definition and indirection are always rejected. Errors point to the guide.
+     Figures have their own, wider list (`\draw`, `\node`, `\foreach`, `\addplot`…, single-letter loop variables) and two more refusals: pgfkeys handlers that store or run code (`.code`, `.store in`, `.initial`, `.get`, `.expanded`…) and the pgfplots/TikZ forms that read files or run programs (`table`, `file`, `function` (gnuplot), `shell`, `graphics`). A figure is exactly one `tikzpicture`.
   2. **TeX settings:** `-no-shell-escape`, plus kpathsea variables `openin_any=p` and `openout_any=p` set as **environment variables** of the render process.
   3. **OS sandbox:** every render, transcode and mix runs under **bubblewrap** (`bwrap`): read-only system directories, a fresh writable per-job directory only, no network, no access to the app's code, database, media of other projects or secrets.
 - **Resource limits:** CPU time, memory and wall-clock limits per render (process group killed on expiry), and caps on slides, objects, clips and durations per project.

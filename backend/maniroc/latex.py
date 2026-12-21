@@ -1,7 +1,8 @@
 """LaTeX allowlist check.
 
-Two modes: ``math`` (the content of a formula, as in MathTex) and ``text``
-(a paragraph of text with inline ``$...$`` math, as in Tex). User LaTeX is
+Three modes: ``math`` (the content of a formula, as in MathTex), ``text``
+(a paragraph of text with inline ``$...$`` math, as in Tex) and ``figure``
+(one TikZ ``tikzpicture``, optionally with a pgfplots ``axis``). User LaTeX is
 tokenised the way TeX reads it (control words, control symbols,
 characters) and every command and environment must be on the allowlist below.
 Anything that can define macros, change category codes, read or write files,
@@ -13,9 +14,11 @@ Errors carry a stable ``code`` that the interface translates, plus details.
 
 from __future__ import annotations
 
+import re
 from dataclasses import asdict, dataclass
 
 MAX_LENGTH = 2000
+MAX_FIGURE_LENGTH = 6000
 MAX_DEPTH = 40
 
 # Non-ASCII characters French text needs. The render template maps each of them
@@ -84,8 +87,15 @@ STRUCTURE = "begin end"
 
 ALLOWED_COMMANDS: frozenset[str] = frozenset(
     " ".join([GREEK, OPERATORS, RELATIONS_ARROWS, SYMBOLS, ACCENTS_FONTS,
-              DELIMITERS_SPACING, STRUCTURE]).split()
+              DELIMITERS_SPACING, STRUCTURE, "textcolor"]).split()
 ) - {"cancel"}  # needs a package we do not load
+
+# \textcolor in texts and formulas: \textcolor[HTML]{RRGGBB}{...} (what the editor writes)
+# or one of xcolor's base colour names, which the browser preview knows too.
+XCOLOR_NAMES = ("black blue brown cyan darkgray gray green lightgray lime magenta olive orange "
+                "pink purple red teal violet white yellow").split()
+TEXTCOLOR_ARG = re.compile(r"\s*(?:\[\s*HTML\s*\]\s*\{\s*[0-9A-Fa-f]{6}\s*\}|\{\s*(?:"
+                           + "|".join(XCOLOR_NAMES) + r")\s*\})\s*(?=\{)")
 
 # Control symbols: backslash followed by one non-letter.
 ALLOWED_SYMBOLS: frozenset[str] = frozenset(
@@ -103,10 +113,44 @@ ALLOWED_ENVIRONMENTS: frozenset[str] = frozenset(
 FORBIDDEN_CHARS = {"#": "macro_parameter", "%": "comment", "$": "math_shift"}
 
 # Text mode, outside $...$: formatting commands only.
-TEXT_COMMANDS: frozenset[str] = frozenset("textbf textit emph underline textrm textsf texttt textsc".split())
+TEXT_COMMANDS: frozenset[str] = frozenset("textbf textit emph underline textrm textsf texttt textsc textcolor".split())
 TEXT_SYMBOLS: frozenset[str] = frozenset(["\\", " ", ",", "{", "}", "%", "&", "#", "_", "$"])
 # Characters that are math in text mode, or print wrongly there (OT1: < > | become other glyphs).
 TEXT_NEEDS_MATH = frozenset("^_&<>|")
+
+
+# ---- TikZ figures -----------------------------------------------------------------
+# Outside $...$ a figure may use these commands. TikZ draws with keywords and options,
+# not with commands, so the list is short. Libraries are loaded by the render
+# template (\usetikzlibrary is not allowed).
+TIKZ_COMMANDS: frozenset[str] = frozenset("""
+draw fill filldraw shade shadedraw path node coordinate clip foreach pic matrix
+tikzset tikzstyle useasboundingbox
+addplot addlegendentry legend pgfplotsset
+definecolor colorlet color textcolor
+textbf textit emph underline textrm textsf texttt textsc
+bfseries itshape rmfamily sffamily ttfamily mdseries upshape
+tiny scriptsize footnotesize small normalsize large Large LARGE huge Huge
+begin end par
+""".split())
+TIKZ_ENVIRONMENTS: frozenset[str] = frozenset({"tikzpicture", "scope", "axis"})
+FIGURE_SYMBOLS: frozenset[str] = frozenset(["\\", " ", ",", ";", "!", "{", "}", "%", "&", "#", "_", "$"])
+# pgfkeys handlers that store or run code, and the ways pgfplots reads files or runs
+# programs. Code inside a handler is checked like everything else, so these are a
+# second layer, as is the render sandbox (no shell, no files outside the job folder).
+FIGURE_KEY_HANDLER = re.compile(
+    r"\.\s*(?:e?code\b|e?exec\b|code\s+\d+\s+args|code\s+args|e?store\s+in|add\s+code|prefix\s+code|"
+    r"append\s+code|unknown|forward\s+to|expand\s+once|expand\s+twice|expanded|initial|get|link|is\s+if)\b")
+# A keyword followed by options, data or a macro, wherever it is: counting the option
+# brackets between \addplot and the keyword would miss options that contain a "]".
+FIGURE_FILE_INPUT = re.compile(r"\b(?:table|file|function|gnuplot|shell|graphics)\s*[\[{\\]")
+# A comment: % not escaped (an even number of backslashes before it, as in the line break \\%).
+# The backslashes are kept: \\% is a line break, then the comment.
+TEX_COMMENT = re.compile(r"((?<!\\)(?:\\\\)*)%[^\n]*")
+
+
+def strip_comments(src: str) -> str:
+    return TEX_COMMENT.sub(r"\1", src)
 
 
 @dataclass(frozen=True)
@@ -135,20 +179,24 @@ def _read_group_name(src: str, i: int) -> tuple[str | None, int]:
 def check_latex(src: str, mode: str = "math") -> list[LatexError]:
     """Return a list of problems; an empty list means the LaTeX may be rendered.
 
-    ``mode`` is ``"math"`` for a formula or ``"text"`` for text with inline math.
+    ``mode`` is ``"math"`` for a formula, ``"text"`` for text with inline math, or
+    ``"figure"`` for a TikZ picture (see :func:`check_figure`).
     """
     errors: list[LatexError] = []
     if not src.strip():
         return [LatexError("empty", 0)]
-    if len(src) > MAX_LENGTH:
-        return [LatexError("too_long", MAX_LENGTH, str(MAX_LENGTH))]
+    figure = mode == "figure"
+    limit = MAX_FIGURE_LENGTH if figure else MAX_LENGTH
+    if len(src) > limit:
+        return [LatexError("too_long", limit, str(limit))]
 
-    text_mode = mode == "text"
+    text_mode = mode in ("text", "figure")
     in_math = not text_mode  # in text mode, True between $ and $
     math_open = 0  # position of the $ that opened inline math
     depth = 0
     math_depth = 0  # brace depth when inline math opened: braces may not cross $
-    env_stack: list[tuple[str, int]] = []
+    env_stack: list[tuple[str, int]] = []  # math environments
+    fig_stack: list[tuple[str, int]] = []  # tikzpicture, scope, axis (figure mode)
     left_right = 0
     i, n = 0, len(src)
     while i < n:
@@ -161,6 +209,11 @@ def check_latex(src: str, mode: str = "math") -> list[LatexError]:
         if ch == "^" and i + 1 < n and src[i + 1] == "^":
             errors.append(LatexError("char_code_escape", i, "^^"))
             i += 2
+            continue
+        if figure and ch == "%":
+            # A comment hides the rest of its line from TeX: skip it the same way.
+            j = src.find("\n", i)
+            i = n if j == -1 else j
             continue
         if text_mode and ch == "$":
             if i + 1 < n and src[i + 1] == "$":
@@ -181,7 +234,7 @@ def check_latex(src: str, mode: str = "math") -> list[LatexError]:
             errors.append(LatexError("forbidden_char", i, ch))
             i += 1
             continue
-        if not in_math and ch in TEXT_NEEDS_MATH:
+        if not in_math and not figure and ch in TEXT_NEEDS_MATH:
             errors.append(LatexError("needs_math", i, ch))
             i += 1
             continue
@@ -212,6 +265,48 @@ def check_latex(src: str, mode: str = "math") -> list[LatexError]:
             while j < n and src[j].isascii() and src[j].isalpha():
                 j += 1
             name = src[i + 1 : j]
+            if figure and len(name) == 1:
+                # One-letter names: \foreach variables (\x, \i...) and LaTeX accents; none defines or reads anything.
+                i = j
+                continue
+            if figure and not in_math:
+                if name not in TIKZ_COMMANDS:
+                    code = "needs_math" if name in ALLOWED_COMMANDS else "forbidden_command"
+                    errors.append(LatexError(code, i, "\\" + name))
+                    i = j
+                    continue
+                if name in ("begin", "end"):
+                    env, k = _read_group_name(src, j)
+                    if env is None:
+                        errors.append(LatexError("environment_name_missing", i, "\\" + name))
+                        i = j
+                        continue
+                    if env not in TIKZ_ENVIRONMENTS:
+                        errors.append(LatexError("unknown_environment", i, env))
+                    elif name == "begin":
+                        if (env == "tikzpicture") != (not fig_stack):
+                            errors.append(LatexError("figure_one_picture", i, env))
+                        fig_stack.append((env, i))
+                    elif not fig_stack or fig_stack[-1][0] != env:
+                        errors.append(LatexError("unbalanced_environment", i, env))
+                    else:
+                        fig_stack.pop()
+                        rest = strip_comments(src[k:])
+                        if not fig_stack and rest.strip():
+                            errors.append(LatexError("figure_one_picture", k, "tikzpicture"))
+                    i = k
+                    continue
+                i = j
+                continue
+            if name == "textcolor" and not figure:
+                # Skip the colour: its argument is checked here, then the coloured part as usual.
+                arg = TEXTCOLOR_ARG.match(src, j)
+                if arg is None:
+                    errors.append(LatexError("bad_color", i, "\\textcolor"))
+                    i = j
+                else:
+                    i = arg.end()
+                continue
             if not in_math:
                 if name not in TEXT_COMMANDS:
                     code = "needs_math" if name in ALLOWED_COMMANDS else "forbidden_command"
@@ -247,7 +342,7 @@ def check_latex(src: str, mode: str = "math") -> list[LatexError]:
                     left_right = 0
             i = j
             continue
-        allowed = ALLOWED_SYMBOLS if in_math else TEXT_SYMBOLS
+        allowed = ALLOWED_SYMBOLS if in_math else FIGURE_SYMBOLS if figure else TEXT_SYMBOLS
         if nxt not in allowed:
             errors.append(LatexError("forbidden_command", i, "\\" + nxt))
         i += 2
@@ -256,7 +351,7 @@ def check_latex(src: str, mode: str = "math") -> list[LatexError]:
         errors.append(LatexError("unbalanced_math", math_open, "$"))
     if depth > 0:
         errors.append(LatexError("unbalanced_braces", n, "{"))
-    for env, pos in env_stack:
+    for env, pos in env_stack + fig_stack:
         errors.append(LatexError("unbalanced_environment", pos, env))
     if left_right > 0:
         errors.append(LatexError("unbalanced_left_right", n, "\\left"))
@@ -266,3 +361,21 @@ def check_latex(src: str, mode: str = "math") -> list[LatexError]:
 def check_text(src: str) -> list[LatexError]:
     """Check a paragraph of LaTeX text with inline $...$ math."""
     return check_latex(src, mode="text")
+
+
+def check_figure(src: str) -> list[LatexError]:
+    """Check a TikZ figure: one ``tikzpicture`` environment, TikZ and pgfplots drawing
+    commands, labels with inline ``$...$`` math, no code-storing keys, no file reading."""
+    errors = check_latex(src, mode="figure")
+    if errors and errors[0].code in ("empty", "too_long"):
+        return errors
+    # Comments are ignored, as TeX ignores them (a figure may start with one).
+    code = strip_comments(src)
+    if not re.match(r"\s*\\begin\s*\{tikzpicture\}", code):
+        errors.insert(0, LatexError("figure_not_tikzpicture", 0, "\\begin{tikzpicture}"))
+    # Look for forbidden keys and keywords outside comments.
+    for pattern, kind in ((FIGURE_KEY_HANDLER, "figure_forbidden_key"), (FIGURE_FILE_INPUT, "figure_file_input")):
+        m = pattern.search(code)
+        if m:
+            errors.append(LatexError(kind, m.start(), m.group(0).strip()[:40]))
+    return errors

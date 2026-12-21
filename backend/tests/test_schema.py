@@ -121,3 +121,35 @@ def test_vertical_format():
     assert doc.settings.aspect == "9:16"
     w, h = frame_size("9:16")
     assert w == 8.0 and h > 14
+
+
+def into(target):
+    return {"params": {"into": target}}
+
+
+def test_transform_turns_one_object_into_another():
+    s = slide([item("a", "Write"), item("t", "TransformMatchingShapes", start=1, **into("o2")),
+               item("b", "Indicate", target="o2", start=2)])
+    assert s.timeline[1].role == "transform"
+
+
+@pytest.mark.parametrize("timeline, error", [
+    ([item("t", "ReplacementTransform")], "bad_transform"),  # into missing
+    ([item("t", "ReplacementTransform", **into("o1"))], "bad_transform"),  # into itself
+    ([item("t", "ReplacementTransform", **into("nope"))], "bad_transform"),
+    ([item("t", "FadeTransform", **into("o2")), item("b", "Indicate", start=2)], "after_exit"),
+    ([item("t", "FadeTransform", **into("o2")), item("w", "Write", target="o2", start=2)], "before_transform"),
+    ([item("t", "FadeTransform", start=1, **into("o2")), item("b", "Indicate", target="o2", start=0.5)],
+     "before_transform"),
+    ([item("a", "Indicate", **into("o2"))], "into_without_transform"),
+])
+def test_transform_rules(timeline, error):
+    with pytest.raises(ValidationError, match=error):
+        slide(timeline)
+
+
+def test_one_object_comes_from_one_transform_only():
+    objects = [{"id": f"o{k}", "type": "math", "latex": "x"} for k in (1, 2, 3)]
+    with pytest.raises(ValidationError, match="bad_transform"):
+        slide([item("t1", "FadeTransform", **into("o2")),
+               item("t2", "FadeTransform", target="o3", **into("o2"))], objects)

@@ -4,9 +4,11 @@ import katexCss from 'katex/dist/katex.min.css?inline';
 import 'katex/dist/katex.min.css';
 import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
 import { unsafeHTML } from 'lit/directives/unsafe-html.js';
-import type { Aspect, Slide, SlideObject } from '../api';
-import { t } from '../i18n';
-import { frameSize, POS_MAX, stateAt, TEXT_WIDTH_MAX, TEXT_WIDTH_MIN, type Helper, type ObjState } from './model';
+import { objectSource, type Aspect, type FigureObject, type Slide, type SlideObject } from '../api';
+import { t, tMaybe } from '../i18n';
+import { colorSelection, forKatex } from './colors';
+import { figureEvents, figurePreview } from './figures';
+import { centreLimits, frameSize, shiftRange, stateAt, SWATCHES, TEXT_WIDTH_MAX, TEXT_WIDTH_MIN, type Helper, type ObjState } from './model';
 import { textToHtml } from './textpreview';
 
 const SCALE_MIN = 0.1;
@@ -24,15 +26,20 @@ interface Box {
 // KaTeX display math (which it draws at 1.21em) and 10 pt LaTeX text (1 pt = 0.04981 units).
 const EM_MATH = 0.384;
 const EM_TEXT = 0.498;
+/** One TeX point in Manim units, as the render sizes figures (runtime.UNITS_PER_PT). */
+const UNITS_PER_PT = 0.04981;
+/** While dragging, an object's centre snaps to an alignment line this close (pixels). */
+const SNAP_PX = 6;
 
 /**
  * The canvas: draws a slide at a given time with KaTeX and CSS (instant preview),
  * or shows the real Manim video on top when `video` is set. Objects can be
  * selected, dragged, resized with handles, and edited in place (double-click);
- * a double-click on an empty spot adds a text there. Always left-to-right, like
- * the Manim frame.
+ * a double-click on an empty spot adds a text there. Ctrl+click adds an object to the
+ * selection or takes it out; dragging one of several selected objects moves them all.
+ * Always left-to-right, like the Manim frame.
  *
- * Events: select-object (id), move-object {id,x,y}, resize-object {id,scale?,width?},
+ * Events: select-object (id), toggle-object {id}, move-objects [{id,x,y}], resize-object {id,scale?,width?},
  * object-menu {id,clientX,clientY}, stage-menu {x,y,clientX,clientY}, add-text-at {x,y},
  * latex-input {objectId,value}, edit-done {id,empty}.
  */
@@ -42,7 +49,7 @@ export class EditorStage extends LitElement {
     aspect: { type: String },
     background: { type: String },
     time: { type: Number },
-    selected: { type: String },
+    selected: { attribute: false },
     readonly: { type: Boolean },
     video: { type: String },
     videoTime: { type: Number },
@@ -53,7 +60,8 @@ export class EditorStage extends LitElement {
   declare aspect: Aspect;
   declare background: string;
   declare time: number;
-  declare selected: string;
+  /** Ids of the selected objects. */
+  declare selected: string[];
   declare readonly: boolean;
   declare video: string;
   declare videoTime: number;
@@ -78,8 +86,13 @@ export class EditorStage extends LitElement {
   } | null = null;
   private resizePreview: { id: string; scale?: number; width?: number } | null = null;
   private frameHeight = 360;
-  private drag: { id: string; x0: number; y0: number; px: number; py: number; moved: boolean } | null = null;
-  private dragPos: { id: string; x: number; y: number } | null = null;
+  /** The object held, and every object that moves with it (itself included) with where each one started. */
+  private drag: { id: string; from: Map<string, [number, number]>; px: number; py: number; moved: boolean } | null = null;
+  /** A short message under the inline editor's colours (selection that cannot be coloured...). */
+  private inkHint = '';
+  /** Alignment lines shown while dragging (Manim units): where the object snapped. */
+  private guides: { x: number[]; y: number[] } = { x: [], y: [] };
+  private dragPos: Map<string, [number, number]> | null = null;
 
   static styles = [
     unsafeCSS(katexCss),
@@ -185,6 +198,32 @@ export class EditorStage extends LitElement {
         outline: none;
         box-shadow: 0 4px 16px rgb(0 0 0 / 0.5);
       }
+      .inks {
+        display: flex;
+        align-items: center;
+        gap: 5px;
+        font: 11px/1 system-ui, sans-serif;
+        color: var(--spectrum-gray-700, #bbb);
+        text-shadow: 0 1px 2px #000;
+      }
+      .ink {
+        width: 18px;
+        height: 18px;
+        padding: 0;
+        border-radius: 50%;
+        border: 1px solid rgba(255, 255, 255, 0.35);
+        cursor: pointer;
+      }
+      .ink:hover,
+      .ink:focus-visible {
+        outline: 2px solid var(--spectrum-accent-visual-color, #4b75ff);
+        outline-offset: 1px;
+      }
+      .ink.none {
+        background: var(--spectrum-gray-200, #333);
+        color: var(--spectrum-gray-800, #ddd);
+        font: 13px/1 system-ui, sans-serif;
+      }
       .inline-edit.invalid textarea {
         border-color: var(--spectrum-negative-visual-color, #ff5c4d);
       }
@@ -214,10 +253,61 @@ export class EditorStage extends LitElement {
       .obj.text .katex {
         font-size: 1em; /* inline math is the size of the text, as in LaTeX */
       }
+      .obj.figure {
+        white-space: normal;
+        line-height: 0;
+      }
+      .obj.figure img {
+        display: block;
+        pointer-events: none;
+        -webkit-user-drag: none;
+      }
+      .obj.figure.stale img {
+        opacity: 0.6;
+      }
+      .figure-box {
+        display: grid;
+        place-items: center;
+        box-sizing: border-box;
+        border: 1px dashed var(--spectrum-gray-500, #777);
+        border-radius: 4px;
+        font: 12px/1.3 system-ui, sans-serif;
+        color: var(--spectrum-gray-700, #bbb);
+        padding: 8px;
+        text-align: center;
+        white-space: normal;
+      }
+      .figure-box.error {
+        border-color: var(--spectrum-negative-visual-color, #ff5c4d);
+        color: var(--spectrum-negative-content-color-default, #ff8a80);
+      }
       .katex-error {
         color: #ff8a80;
         font-family: monospace;
         font-size: 0.5em;
+      }
+      .guide {
+        position: absolute;
+        z-index: 1;
+        pointer-events: none;
+        background: #ff4fd8;
+        opacity: 0.75;
+      }
+      .guide.v {
+        top: 0;
+        bottom: 0;
+        width: 1px;
+        transform: translateX(-0.5px);
+      }
+      .guide.h {
+        left: 0;
+        right: 0;
+        height: 1px;
+        transform: translateY(-0.5px);
+      }
+      .guide.center {
+        opacity: 1;
+        box-shadow: 0 0 0 0.5px #ff4fd8;
       }
       svg.helpers {
         position: absolute;
@@ -242,12 +332,19 @@ export class EditorStage extends LitElement {
     this.aspect = '16:9';
     this.background = '#1e1e1e';
     this.time = 0;
-    this.selected = '';
+    this.selected = [];
     this.readonly = false;
     this.video = '';
     this.videoTime = 0;
     this.playing = false;
     this.invalid = [];
+  }
+
+  private onFigures = () => this.requestUpdate();
+
+  connectedCallback() {
+    super.connectedCallback();
+    figureEvents.addEventListener('change', this.onFigures);
   }
 
   firstUpdated() {
@@ -260,12 +357,13 @@ export class EditorStage extends LitElement {
   }
 
   disconnectedCallback() {
+    figureEvents.removeEventListener('change', this.onFigures);
     this.resize?.disconnect();
     super.disconnectedCallback();
   }
 
   private position(obj: SlideObject): [number, number] {
-    return this.dragPos?.id === obj.id ? [this.dragPos.x, this.dragPos.y] : obj.position;
+    return this.dragPos?.get(obj.id) ?? obj.position;
   }
 
   private get editable(): boolean {
@@ -281,8 +379,7 @@ export class EditorStage extends LitElement {
     const frameEl = this.renderRoot.querySelector('.frame') as HTMLElement;
     const r = frameEl.getBoundingClientRect();
     const f = frameSize(this.aspect);
-    const xMax = Math.min(POS_MAX, f.w / 2 + 1);
-    const yMax = Math.min(POS_MAX, f.h / 2 + 1);
+    const { x: xMax, y: yMax } = centreLimits(this.aspect);
     const x = ((clientX - r.left) / r.width - 0.5) * f.w;
     const y = (0.5 - (clientY - r.top) / r.height) * f.h;
     return {
@@ -297,7 +394,8 @@ export class EditorStage extends LitElement {
   startEditing(id: string, selectAll = false) {
     const obj = this.slide?.objects.find((o) => o.id === id);
     if (!obj || !this.editable) return;
-    this.editing = { slideId: this.slide.id, id, value: obj.type === 'math' ? obj.latex : obj.text };
+    this.editing = { slideId: this.slide.id, id, value: objectSource(obj) };
+    this.inkHint = '';
     this.selectAllOnEdit = selectAll;
     this.dispatchEvent(new CustomEvent('select-object', { detail: id }));
     this.requestUpdate();
@@ -315,10 +413,34 @@ export class EditorStage extends LitElement {
     if (!this.editing) return;
     const value = (e.target as HTMLTextAreaElement).value;
     this.editing.value = value;
+    this.inkHint = '';
     // An empty object is not valid: keep the last text until something is typed (or delete it on close).
     if (value.trim()) {
       this.dispatchEvent(new CustomEvent('latex-input', { detail: { objectId: this.editing.id, value } }));
     }
+  }
+
+  /** A colour button of the inline editor: the selected words, or the whole object when nothing is selected. */
+  private inkSelection(obj: SlideObject, color: string | null) {
+    const ta = this.renderRoot.querySelector<HTMLTextAreaElement>('.inline-edit textarea');
+    if (!ta || !this.editing) return;
+    if (ta.selectionStart === ta.selectionEnd) {
+      if (color) this.dispatchEvent(new CustomEvent('color-object', { detail: { id: obj.id, color } }));
+      this.inkHint = color ? '' : t('ink_hint');
+      this.requestUpdate();
+      return;
+    }
+    const r = colorSelection(ta.value, ta.selectionStart, ta.selectionEnd, color);
+    if (!r) {
+      this.inkHint = color ? t('ink_cut') : t('ink_hint');
+      this.requestUpdate();
+      return;
+    }
+    this.inkHint = '';
+    ta.value = r.value;
+    ta.setSelectionRange(r.start, r.end);
+    ta.dispatchEvent(new Event('input')); // the same path as typing
+    ta.focus();
   }
 
   private onEditKey(e: KeyboardEvent) {
@@ -342,6 +464,7 @@ export class EditorStage extends LitElement {
   private onDblClick(e: MouseEvent, obj: SlideObject | null) {
     if (!this.editable) return;
     e.stopPropagation();
+    if (e.ctrlKey || e.metaKey) return; // two quick Ctrl+clicks only change the selection
     if (obj) this.startEditing(obj.id);
     else this.dispatchEvent(new CustomEvent('add-text-at', { detail: this.toManim(e.clientX, e.clientY) }));
   }
@@ -352,7 +475,7 @@ export class EditorStage extends LitElement {
     e.stopPropagation();
     if (this.editing) this.finishEditing();
     if (obj) {
-      this.dispatchEvent(new CustomEvent('select-object', { detail: obj.id }));
+      if (!this.inGroup(obj.id)) this.dispatchEvent(new CustomEvent('select-object', { detail: obj.id }));
       this.dispatchEvent(new CustomEvent('object-menu', { detail: { id: obj.id, clientX: e.clientX, clientY: e.clientY } }));
     } else {
       this.dispatchEvent(new CustomEvent('select-object', { detail: '' }));
@@ -362,8 +485,18 @@ export class EditorStage extends LitElement {
     }
   }
 
+  /** The object is one of several selected: a click or a right-click on it keeps the group. */
+  private inGroup(id: string): boolean {
+    return this.selected.length > 1 && this.selected.includes(id);
+  }
+
+  /** The selected object when there is only one (handles act on one object). */
+  private get single(): SlideObject | undefined {
+    return this.selected.length === 1 ? this.slide.objects.find((o) => o.id === this.selected[0]) : undefined;
+  }
+
   private onHandleDown(e: PointerEvent, handle: Handle) {
-    const obj = this.slide.objects.find((o) => o.id === this.selected);
+    const obj = this.single;
     const frameEl = this.renderRoot.querySelector('.frame') as HTMLElement;
     if (!obj || !this.box || e.button !== 0) return;
     e.stopPropagation();
@@ -400,11 +533,26 @@ export class EditorStage extends LitElement {
 
   private onPointerDown(e: PointerEvent, obj: SlideObject) {
     e.stopPropagation();
-    if (this.editing && this.editing.id !== obj.id) this.finishEditing();
-    this.dispatchEvent(new CustomEvent('select-object', { detail: obj.id }));
-    if (this.readonly || this.video || e.button !== 0) return;
+    const toggle = e.button === 0 && (e.ctrlKey || e.metaKey);
+    if (this.editing && (toggle || this.editing.id !== obj.id)) this.finishEditing();
+    if (toggle) {
+      this.dispatchEvent(new CustomEvent('toggle-object', { detail: { id: obj.id } }));
+      return;
+    }
+    const movable = this.editable && e.button === 0;
+    // Pressing on a group keeps it, to drag it; a plain click (onPointerUp) then selects this object alone.
+    const group = this.inGroup(obj.id);
+    if (!group || (e.button === 0 && !movable)) this.dispatchEvent(new CustomEvent('select-object', { detail: obj.id }));
+    if (!movable) return;
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-    this.drag = { id: obj.id, x0: obj.position[0], y0: obj.position[1], px: e.clientX, py: e.clientY, moved: false };
+    const moving = group ? this.slide.objects.filter((o) => this.selected.includes(o.id)) : [obj];
+    this.drag = {
+      id: obj.id,
+      from: new Map(moving.map((o) => [o.id, [...o.position]])),
+      px: e.clientX,
+      py: e.clientY,
+      moved: false,
+    };
   }
 
   private onPointerMove(e: PointerEvent) {
@@ -419,16 +567,57 @@ export class EditorStage extends LitElement {
     const dy = -(e.clientY - this.drag.py) / unit;
     if (!this.drag.moved && Math.hypot(dx, dy) * unit < 3) return;
     this.drag.moved = true;
-    // Keep the centre near the frame (at most a unit outside it), within what the server accepts.
-    const xMax = Math.min(POS_MAX, frame.w / 2 + 1);
-    const yMax = Math.min(POS_MAX, frame.h / 2 + 1);
-    const x = Math.round(Math.min(xMax, Math.max(-xMax, this.drag.x0 + dx)) * 10) / 10;
-    const y = Math.round(Math.min(yMax, Math.max(-yMax, this.drag.y0 + dy)) * 10) / 10;
-    this.dragPos = { id: this.drag.id, x, y };
+    // Keep every centre near the frame (at most a unit outside it), within what the server accepts.
+    const { from } = this.drag;
+    const [x0, y0] = from.get(this.drag.id)!;
+    const limits = centreLimits(this.aspect);
+    const xs = shiftRange([...from.values()].map((p) => p[0]), limits.x).map((d) => x0 + d);
+    const ys = shiftRange([...from.values()].map((p) => p[1]), limits.y).map((d) => y0 + d);
+    let x = Math.min(xs[1], Math.max(xs[0], Math.round((x0 + dx) * 10) / 10));
+    let y = Math.min(ys[1], Math.max(ys[0], Math.round((y0 + dy) * 10) / 10));
+    // Snap the held object's centre to the frame's centre lines and to the centres of the
+    // objects that stay, within a few pixels; Alt held moves freely.
+    this.guides = { x: [], y: [] };
+    if (!e.altKey) {
+      const others = this.slide.objects.filter((o) => !from.has(o.id));
+      const snap = (v: number, targets: number[], [lo, hi]: number[]) => {
+        let best: number | null = null;
+        for (const tgt of targets) {
+          if (tgt < lo || tgt > hi) continue;
+          if (Math.abs(v - tgt) * unit <= SNAP_PX && (best === null || Math.abs(v - tgt) < Math.abs(v - best))) best = tgt;
+        }
+        return best;
+      };
+      const sx = snap(x, [0, ...others.map((o) => o.position[0])], xs);
+      const sy = snap(y, [0, ...others.map((o) => o.position[1])], ys);
+      if (sx !== null) {
+        x = sx;
+        this.guides.x.push(sx);
+      }
+      if (sy !== null) {
+        y = sy;
+        this.guides.y.push(sy);
+      }
+    }
+    // The others follow by the same shift (rounded only to drop floating-point noise).
+    const shifted = (v: number, by: number) => Math.round((v + by) * 1000) / 1000;
+    this.dragPos = new Map([...from].map(([id, [ox, oy]]) => [id, [shifted(ox, x - x0), shifted(oy, y - y0)]]));
     this.requestUpdate();
   }
 
-  private onPointerUp() {
+  /** The alignment lines of the current drag: the frame's centre lines stand out. */
+  private renderGuides() {
+    if (!this.drag?.moved || (!this.guides.x.length && !this.guides.y.length)) return nothing;
+    const frame = frameSize(this.aspect);
+    const unit = this.frameHeight / frame.h;
+    return html`${this.guides.x.map(
+      (gx) => html`<div class="guide v ${gx === 0 ? 'center' : ''}" style="left:${(frame.w / 2 + gx) * unit}px"></div>`,
+    )}${this.guides.y.map(
+      (gy) => html`<div class="guide h ${gy === 0 ? 'center' : ''}" style="top:${(frame.h / 2 - gy) * unit}px"></div>`,
+    )}`;
+  }
+
+  private onPointerUp(e: PointerEvent) {
     if (this.resizeDrag) {
       if (this.resizePreview) this.dispatchEvent(new CustomEvent('resize-object', { detail: { ...this.resizePreview } }));
       this.resizeDrag = null;
@@ -437,10 +626,13 @@ export class EditorStage extends LitElement {
       return;
     }
     if (this.drag?.moved && this.dragPos) {
-      this.dispatchEvent(new CustomEvent('move-object', { detail: { ...this.dragPos } }));
+      this.dispatchEvent(new CustomEvent('move-objects', { detail: [...this.dragPos].map(([id, [x, y]]) => ({ id, x, y })) }));
+    } else if (this.drag && !this.drag.moved && this.drag.from.size > 1 && e.type === 'pointerup') {
+      this.dispatchEvent(new CustomEvent('select-object', { detail: this.drag.id }));
     }
     this.drag = null;
     this.dragPos = null;
+    this.guides = { x: [], y: [] };
     this.requestUpdate();
   }
 
@@ -449,7 +641,7 @@ export class EditorStage extends LitElement {
     for (const el of this.renderRoot.querySelectorAll<HTMLElement>('.obj[data-latex]')) {
       const latex = el.dataset.latex!;
       if (el.dataset.rendered === latex) continue;
-      katex.render(latex || '\\;', el, {
+      katex.render(forKatex(latex) || '\\;', el, {
         displayMode: true, throwOnError: false, trust: false, strict: 'ignore', maxSize: 20, maxExpand: 200,
       });
       el.dataset.rendered = latex;
@@ -476,10 +668,10 @@ export class EditorStage extends LitElement {
     }
   }
 
-  /** Where the selected object is drawn (frame pixels), for the handles and the in-place editor. */
+  /** Where the object selected alone is drawn (frame pixels), for the handles and the in-place editor. */
   private measureSelection() {
     const frameEl = this.renderRoot.querySelector('.frame') as HTMLElement | null;
-    const id = this.editing?.id || this.selected;
+    const id = this.editing?.id ?? this.single?.id;
     const el = id ? this.renderRoot.querySelector<HTMLElement>(`.obj[data-id="${CSS.escape(id)}"]`) : null;
     let box: Box | null = null;
     if (frameEl && el) {
@@ -523,7 +715,7 @@ export class EditorStage extends LitElement {
   private ghost(obj: SlideObject, st: ObjState): ObjState | null {
     if (this.playing || this.video) return null;
     if (st.visible && st.opacity >= 0.35 && st.reveal >= 1 && st.scale >= 0.5) return null;
-    const active = obj.id === this.selected || obj.id === this.editing?.id;
+    const active = this.selected.includes(obj.id) || obj.id === this.editing?.id;
     return { ...st, visible: true, opacity: active ? 0.45 : 0.25, reveal: 1, scale: 1, dx: 0, dy: 0, rotate: 0 };
   }
 
@@ -548,16 +740,22 @@ export class EditorStage extends LitElement {
       `color:${color}`,
       `opacity:${st.visible ? st.opacity : 0}`,
       `transform:translate(-50%,-50%) scale(${st.scale}) rotate(${st.rotate}deg)`,
+      `transform-origin:${st.origin}`,
       // Write/Create reveal from the left; no clipping otherwise (scale effects may overflow the box).
       st.reveal < 1 ? `clip-path:inset(0 ${Math.round((1 - st.reveal) * 1000) / 10}% 0 0)` : 'clip-path:none',
       `visibility:${st.visible ? 'visible' : 'hidden'}`,
       // The render wraps text in a minipage `width` units wide, whatever the scale.
       obj.type === 'text' ? `width:${width * unit}px;text-align:${obj.align}` : '',
     ].join(';');
-    const cls = `obj ${obj.type} ${obj.id === this.selected ? 'selected' : ''} ${ghost ? 'ghost' : ''}`;
+    const cls = `obj ${obj.type} ${this.selected.includes(obj.id) ? 'selected' : ''} ${ghost ? 'ghost' : ''}`;
     const down = (e: PointerEvent) => this.onPointerDown(e, obj);
     const dbl = (e: MouseEvent) => this.onDblClick(e, obj);
     const menu = (e: MouseEvent) => this.onContextMenu(e, obj);
+    if (obj.type === 'figure') {
+      const { body, stale } = this.figureBody(obj, unit * scale);
+      return html`<div class="${cls} ${stale ? 'stale' : ''}" data-id=${obj.id} style=${style}
+        @pointerdown=${down} @dblclick=${dbl} @contextmenu=${menu}>${body}</div>`;
+    }
     return obj.type === 'math'
       ? html`<div class=${cls} data-id=${obj.id} data-latex=${obj.latex} style=${style}
           @pointerdown=${down} @dblclick=${dbl} @contextmenu=${menu}></div>`
@@ -565,9 +763,26 @@ export class EditorStage extends LitElement {
           @pointerdown=${down} @dblclick=${dbl} @contextmenu=${menu}>${unsafeHTML(textToHtml(obj.text))}</div>`;
   }
 
-  /** Resize handles around the selected object: corners scale it, the sides of a text set its width. */
+  /** A figure's preview image at its render size, or a box while it loads or when TikZ fails. */
+  private figureBody(obj: FigureObject, pxPerUnit: number) {
+    const { state, stale } = figurePreview(`${this.slide.id}/${obj.id}`, obj.tikz, obj.color);
+    if (state.status === 'ready') {
+      const w = state.widthPt * UNITS_PER_PT * pxPerUnit;
+      const h = state.heightPt * UNITS_PER_PT * pxPerUnit;
+      return { body: html`<img src=${state.url} alt="" style="width:${w}px;height:${h}px" />`, stale };
+    }
+    const box = `width:${4 * pxPerUnit}px;min-height:${2 * pxPerUnit}px`;
+    if (state.status === 'error') {
+      const e = state.error;
+      const message = e.code === 'tikz_error' ? t('figure_tikz_error') : tMaybe(`latex_${e.code}`, 'err_generic', { detail: e.detail });
+      return { body: html`<div class="figure-box error" style=${box}>${message}</div>`, stale: false };
+    }
+    return { body: html`<div class="figure-box" style=${box}>${t('figure_loading')}</div>`, stale: false };
+  }
+
+  /** Resize handles around an object selected alone: corners scale it, the sides of a text set its width. */
   private renderHandles() {
-    const obj = this.slide.objects.find((o) => o.id === this.selected);
+    const obj = this.single;
     const b = this.box;
     if (!obj || !b || !this.editable || this.playing || this.editing || this.drag?.moved) return nothing;
     const handles: [Handle, number, number][] = [
@@ -598,11 +813,18 @@ export class EditorStage extends LitElement {
     const obj = this.slide.objects.find((o) => o.id === ed.id);
     if (!obj) return nothing;
     const frameW = (this.renderRoot.querySelector('.frame') as HTMLElement | null)?.clientWidth ?? 640;
-    const w = Math.min(frameW - 16, Math.max(280, b.w));
+    const w = Math.min(frameW - 16, Math.max(obj.type === 'figure' ? 420 : 280, b.w));
     const left = Math.max(8, Math.min(frameW - w - 8, b.l + b.w / 2 - w / 2));
+    // Under the object, else above it; a tall object (a figure) leaves no room: then at the frame's bottom, over it.
+    const rows = Math.min(obj.type === 'figure' ? 14 : 8, Math.max(2, ed.value.split('\n').length));
+    const height = rows * 18 + (obj.type === 'figure' ? 44 : 70); // the colour row under texts and formulas
     const below = b.t + b.h + 14;
-    const fits = below + 120 < this.frameHeight;
-    const pos = fits ? `top:${below}px` : `bottom:${Math.max(8, this.frameHeight - b.t + 14)}px`;
+    const pos =
+      below + height <= this.frameHeight - 4
+        ? `top:${below}px`
+        : b.t - 14 - height >= 4
+          ? `bottom:${this.frameHeight - b.t + 14}px`
+          : `bottom:8px`;
     const invalid = this.invalid.includes(ed.id);
     return html`<div
       class="inline-edit ${invalid ? 'invalid' : ''}"
@@ -613,14 +835,33 @@ export class EditorStage extends LitElement {
     >
       <textarea
         spellcheck="false"
-        aria-label=${obj.type === 'math' ? t('formula') : t('text_object')}
-        rows=${Math.min(8, Math.max(2, ed.value.split('\n').length))}
+        aria-label=${obj.type === 'math' ? t('formula') : obj.type === 'figure' ? t('figure_object') : t('text_object')}
+        rows=${rows}
         .value=${ed.value}
         @input=${this.onEditInput}
         @keydown=${this.onEditKey}
         @blur=${() => this.finishEditing()}
       ></textarea>
-      <span class="hint">${invalid ? t('stage_edit_invalid') : obj.type === 'math' ? t('stage_edit_hint_math') : t('stage_edit_hint_text')}</span>
+      ${obj.type === 'figure'
+        ? nothing
+        : html`<div class="inks" role="group" aria-label=${t('ink_selection')}>
+            <span>${t('ink_label')}</span>
+            ${SWATCHES.map(
+              (c) => html`<button class="ink" style="background:${c}" title=${c} aria-label=${c}
+                @pointerdown=${(e: Event) => e.preventDefault()} @click=${() => this.inkSelection(obj, c)}></button>`,
+            )}
+            <button class="ink none" title=${t('ink_remove')} aria-label=${t('ink_remove')}
+              @pointerdown=${(e: Event) => e.preventDefault()} @click=${() => this.inkSelection(obj, null)}>×</button>
+          </div>`}
+      <span class="hint">${this.inkHint
+        ? this.inkHint
+        : invalid
+        ? t('stage_edit_invalid')
+        : obj.type === 'math'
+          ? t('stage_edit_hint_math')
+          : obj.type === 'figure'
+            ? t('stage_edit_hint_figure')
+            : t('stage_edit_hint_text')}</span>
     </div>`;
   }
 
@@ -636,6 +877,7 @@ export class EditorStage extends LitElement {
         @pointerdown=${(e: PointerEvent) => {
           if (e.button !== 0) return;
           if (this.editing) this.finishEditing();
+          if (e.ctrlKey || e.metaKey) return; // a Ctrl+click that missed keeps the selection
           this.dispatchEvent(new CustomEvent('select-object', { detail: '' }));
         }}
         @dblclick=${(e: MouseEvent) => this.onDblClick(e, null)}
@@ -643,6 +885,7 @@ export class EditorStage extends LitElement {
       >
         ${this.slide.objects.map((o) => this.renderObject(o))}
         <svg class="helpers" aria-hidden="true"></svg>
+        ${this.renderGuides()}
         ${this.video ? html`<video src=${this.video} muted playsinline preload="auto"></video>` : nothing}
         ${this.video ? nothing : this.renderHandles()} ${this.video ? nothing : this.renderEditor()}
       </div>
@@ -660,6 +903,15 @@ function helperSvg(h: Helper, x: number, y: number, w: number, hgt: number, fram
     const offset = -h.progress * (per + len) + len;
     return `<rect x="${x - pad}" y="${y - pad}" width="${w + 2 * pad}" height="${hgt + 2 * pad}" fill="none"
       stroke="${h.color}" stroke-width="${stroke}" stroke-dasharray="${len} ${per}" stroke-dashoffset="${offset}"/>`;
+  }
+  if (h.kind === 'underline') {
+    // A short stretch of light running along a line under the object (ShowPassingFlash).
+    const ly = y + hgt + pad;
+    const a = x + w * Math.max(0, h.progress * 1.5 - 0.5);
+    const b = x + w * Math.min(1, h.progress * 1.5);
+    return b > a
+      ? `<line x1="${a}" y1="${ly}" x2="${b}" y2="${ly}" stroke="${h.color}" stroke-width="${stroke * 1.5}" stroke-linecap="round"/>`
+      : '';
   }
   const cx = x + w / 2;
   const cy = y + hgt / 2;

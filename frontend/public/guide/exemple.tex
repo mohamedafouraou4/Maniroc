@@ -29,6 +29,39 @@ La somme de Riemann à gauche de $f$ est
 \end{itemize}
 \end{slide}
 
+\begin{slide}{Les rectangles}
+\begin{figure}[h]
+\centering
+% Étape 1 : les axes, puis la courbe de f, tracés dans l'ordre du code.
+\begin{tikzpicture}[scale=0.9]
+  \useasboundingbox (-0.3,-0.3) rectangle (4.8,5.8);
+  \draw[->] (-0.3,0) -- (4.5,0) node[right] {$x$};
+  \draw[->] (0,-0.3) -- (0,5.5) node[above] {$y$};
+  \draw[thick, orange, domain=0:4, smooth] plot (\x, {0.25*\x*\x+1});
+\end{tikzpicture}
+\pause
+% Étape 2, dessinée par-dessus (même \useasboundingbox) : les rectangles à gauche.
+\begin{tikzpicture}[scale=0.9]
+  \useasboundingbox (-0.3,-0.3) rectangle (4.8,5.8);
+  \foreach \i in {0,...,3}
+    \filldraw[fill=cyan, fill opacity=0.3, draw=cyan] (\i,0) rectangle (\i+1, {0.25*\i*\i+1});
+\end{tikzpicture}
+\caption{Rectangles à gauche sous la courbe de $f$}
+\end{figure}
+
+\note{Montrer que chaque rectangle s'appuie sur la valeur de $f$ au bord gauche.}
+\end{slide}
+
+\begin{slide}{Une courbe tracée avec pgfplots}
+\begin{tikzpicture}
+\begin{axis}[height=5cm, width=8cm, axis lines=middle, xlabel={$x$}, ylabel={$y$}, samples=50,
+             x label style={at={(axis description cs:1,0)}, anchor=west}]
+  \addplot[thick, orange, domain=0:2] {x^2};
+  \addplot[cyan, ybar interval, fill=cyan, fill opacity=0.3, domain=0:2, samples=5] {x^2};
+\end{axis}
+\end{tikzpicture}
+\end{slide}
+
 \begin{slide}{Théorème}
 \begin{theorem}
 Si $f$ est continue sur $[a,b]$, alors

@@ -20,12 +20,16 @@ Sections 2 and 3 describe the same steps done by hand, for development.
 ```
 sudo dnf install -y bubblewrap ffmpeg-free texlive-latex texlive-amsmath texlive-amsfonts \
   texlive-jknapltx texlive-dvisvgm texlive-standalone texlive-preview \
+  texlive-pgf texlive-pgfplots \
   cairo-devel pango-devel python3-devel gcc pkgconf-pkg-config nodejs
 ```
 
 - `bubblewrap` isolates every render, audio transcode and mix (see `docs/ARCHITECTURE.md` §10).
   Without it the worker refuses to render, and audio uploads are refused, unless
   `MANIROC_ALLOW_UNSANDBOXED=1` is set (development only).
+- `texlive-pgf` (TikZ) and `texlive-pgfplots` draw figure objects. `run.sh` stops without TikZ
+  and warns without pgfplots (then only figures with `\begin{axis}` fail). The pgfplots render
+  test is skipped while pgfplots is missing.
 - `ffmpeg-free` (Fedora's build) is enough: Maniroc uses its AAC encoder and never re-encodes
   Manim's H.264 video.
 - `cairo-devel`, `pango-devel` and `python3-devel` are needed to build Manim's Python bindings.

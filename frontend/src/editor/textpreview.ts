@@ -2,6 +2,7 @@
 // escaped symbols and inline $…$ math (KaTeX). It approximates what the
 // render's minipage shows; the server checks the source with the same allowlist.
 import katex from 'katex';
+import { forKatex, readColorArg } from './colors';
 
 const STYLE: Record<string, string> = {
   textbf: 'font-weight:bold',
@@ -31,7 +32,7 @@ function esc(s: string): string {
 }
 
 function math(src: string): string {
-  return katex.renderToString(src || '\\;', {
+  return katex.renderToString(forKatex(src) || '\\;', {
     displayMode: false,
     throwOnError: false,
     trust: false,
@@ -83,6 +84,15 @@ function paragraph(src: string): string {
         const m = /^\\([A-Za-z]+)\s*/.exec(src.slice(i));
         if (m) {
           i += m[0].length;
+          if (m[1] === 'textcolor') {
+            // The colour is checked by readColorArg (a hex value or a known name) before use in style.
+            const arg = readColorArg(src.slice(i));
+            if (arg && src[i + arg.length] === '{') {
+              i += arg.length + 1;
+              out += `<span style="color:${arg.color}">${seq(true)}</span>`;
+            }
+            continue;
+          }
           if (m[1] in STYLE && src[i] === '{') {
             i++;
             const inner = seq(true);

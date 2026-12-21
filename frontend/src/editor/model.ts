@@ -1,15 +1,21 @@
 // Editor model: effect catalogue, Manim rate functions, timeline rules, and the
 // instant-preview state of an object at any time. Mirrors backend/maniroc/schema.py
 // and backend/maniroc/render/runtime.py.
-import type { Aspect, AudioClip, MathObject, Slide, SlideObject, TextObject, TimelineItem } from '../api';
+import { stripColors } from './colors';
+import type { Aspect, AudioClip, FigureObject, MathObject, Slide, SlideObject, TextObject, TimelineItem } from '../api';
 
-export type Role = 'in' | 'emphasis' | 'out';
+export type Role = 'in' | 'emphasis' | 'out' | 'transform';
 
 export const EFFECTS: Record<string, Role> = {
   Write: 'in',
   Create: 'in',
   FadeIn: 'in',
   GrowFromCenter: 'in',
+  GrowFromEdge: 'in',
+  SpinInFromNothing: 'in',
+  SpiralIn: 'in',
+  AddTextLetterByLetter: 'in',
+  DrawInOrder: 'in',
   DrawBorderThenFill: 'in',
   Indicate: 'emphasis',
   Circumscribe: 'emphasis',
@@ -17,13 +23,19 @@ export const EFFECTS: Record<string, Role> = {
   Wiggle: 'emphasis',
   FocusOn: 'emphasis',
   ApplyWave: 'emphasis',
+  Blink: 'emphasis',
+  FadeToColor: 'emphasis',
+  ShowPassingFlash: 'emphasis',
   FadeOut: 'out',
   Unwrite: 'out',
   Uncreate: 'out',
   ShrinkToCenter: 'out',
+  TransformMatchingShapes: 'transform',
+  ReplacementTransform: 'transform',
+  FadeTransform: 'transform',
 };
 
-export const ROLES: Role[] = ['in', 'emphasis', 'out'];
+export const ROLES: Role[] = ['in', 'emphasis', 'out', 'transform'];
 
 export function effectsOf(role: Role): string[] {
   return Object.keys(EFFECTS).filter((name) => EFFECTS[name] === role);
@@ -44,8 +56,8 @@ export const EASINGS = [
 export const SHIFTS = ['none', 'up', 'down', 'left', 'right'] as const;
 
 /** Effects whose parameters the inspector offers. */
-export const HAS_SHIFT = new Set(['FadeIn', 'FadeOut']);
-export const HAS_COLOR = new Set(['Indicate', 'Circumscribe', 'Flash', 'FocusOn']);
+export const HAS_SHIFT = new Set(['FadeIn', 'FadeOut', 'GrowFromEdge']);
+export const HAS_COLOR = new Set(['Indicate', 'Circumscribe', 'Flash', 'FocusOn', 'FadeToColor', 'ShowPassingFlash']);
 export const HAS_SCALE = new Set(['Indicate', 'Wiggle']);
 
 export const HIGHLIGHT = '#f7d96f'; // Manim's YELLOW, the render default
@@ -57,6 +69,22 @@ export function frameSize(aspect: Aspect): { w: number; h: number } {
 }
 /** Positions accepted by the server (both axes, both formats). */
 export const POS_MAX = 8;
+/** How far from the frame's centre an object's centre may go: a unit outside the frame at most. */
+export function centreLimits(aspect: Aspect): { x: number; y: number } {
+  const f = frameSize(aspect);
+  return { x: Math.min(POS_MAX, f.w / 2 + 1), y: Math.min(POS_MAX, f.h / 2 + 1) };
+}
+/**
+ * How far a group may shift along one axis so that every centre stays within `limit`
+ * and the group keeps its shape. A group too spread out for that (made in the other
+ * format) is only kept where the server accepts positions.
+ */
+export function shiftRange(coords: number[], limit: number): [number, number] {
+  const lo = -limit - Math.min(...coords);
+  const hi = limit - Math.max(...coords);
+  if (lo <= hi || limit >= POS_MAX) return [Math.min(lo, hi), hi];
+  return shiftRange(coords, POS_MAX);
+}
 export const TEXT_WIDTH_MIN = 1;
 export const TEXT_WIDTH_MAX = 14;
 export const MAX_AUDIO_CLIPS = 20;
@@ -178,19 +206,58 @@ export function clampTrim(_clip: AudioClip, trim: number, fileSeconds: number): 
 
 export function objectLabel(obj: SlideObject): string {
   // Text labels drop formatting commands and braces: "\textbf{Définition.}" reads "Définition.".
+  // A figure shows its first drawing command: "\draw[->] (0,0) -- (2,0)".
   const raw =
     obj.type === 'math'
       ? obj.latex
-      : obj.text.replace(/\\(textbf|textit|emph|underline|textrm|textsf|texttt|textsc)\b/g, '').replace(/[{}]/g, '');
+      : obj.type === 'figure'
+        ? obj.tikz.replace(/\\begin\s*\{tikzpicture\}(\[[^\]]*\])?/, '').replace(/%[^\n]*/g, '').trim() || 'TikZ'
+        : stripColors(obj.text)
+            .replace(/\\(textbf|textit|emph|underline|textrm|textsf|texttt|textsc)\b/g, '')
+            .replace(/[{}]/g, '');
   const flat = raw.replace(/\s+/g, ' ').trim();
   return flat.length > 28 ? flat.slice(0, 27) + '…' : flat;
 }
 
 /** Free interval around an item on its object's track. */
+/** The transform that brings this object on screen, if one does. */
+export function transformInto(slide: Slide, objectId: string): TimelineItem | undefined {
+  return slide.timeline.find((a) => EFFECTS[a.effect] === 'transform' && a.params?.into === objectId);
+}
+
+/**
+ * Objects `objectId` may be turned into by a transform ending at `end`: another object,
+ * not already brought on screen by an entrance or another transform, whose effects all
+ * come after `end`. `except` is a transform being edited (its own "into" stays possible).
+ */
+export function transformCandidates(slide: Slide, objectId: string, end: number, except?: string): SlideObject[] {
+  return slide.objects.filter((o) => {
+    if (o.id === objectId) return false;
+    const from = transformInto(slide, o.id);
+    if (from && from.id !== except) return false;
+    // No cycle: the object turning into this one cannot be what this one turns into.
+    if (transformInto(slide, objectId)?.target === o.id) return false;
+    // Its entrance is replaced by the transform (see setTransformInto); its other effects must come after.
+    return itemsOf(slide, o.id).every((a) => EFFECTS[a.effect] === 'in' || a.start >= end - 1e-9);
+  });
+}
+
+/** Make a transform turn its object into `into`, which then loses its own entrance. */
+export function setTransformInto(slide: Slide, item: TimelineItem, into: string | null): void {
+  item.params = { ...item.params, into };
+  if (into) slide.timeline = slide.timeline.filter((a) => !(a.target === into && EFFECTS[a.effect] === 'in'));
+}
+
 function bounds(slide: Slide, item: TimelineItem): { min: number; max: number } {
   const siblings = itemsOf(slide, item.target).filter((a) => a.id !== item.id);
   let min = 0;
   let max = MAX_SLIDE_SECONDS;
+  // An object brought by a transform acts after it; a transform ends before the effects of what it brings.
+  const from = transformInto(slide, item.target);
+  if (from) min = from.start + from.duration;
+  if (EFFECTS[item.effect] === 'transform' && item.params?.into) {
+    for (const a of itemsOf(slide, item.params.into)) max = Math.min(max, a.start);
+  }
   for (const s of siblings) {
     const end = s.start + s.duration;
     if (end <= item.start + 1e-9) min = Math.max(min, end);
@@ -214,22 +281,28 @@ export function clampDuration(slide: Slide, item: TimelineItem, duration: number
 /** Which kinds of effect can be appended to an object now. */
 export function addableRoles(slide: Slide, objectId: string): Role[] {
   const items = itemsOf(slide, objectId);
-  if (items.some((a) => EFFECTS[a.effect] === 'out')) return [];
-  return items.length === 0 ? ['in', 'emphasis', 'out'] : ['emphasis', 'out'];
+  if (items.some((a) => EFFECTS[a.effect] === 'out' || EFFECTS[a.effect] === 'transform')) return [];
+  // An object a transform brings on screen has no entrance of its own.
+  const roles: Role[] = items.length === 0 && !transformInto(slide, objectId) ? ['in', 'emphasis', 'out'] : ['emphasis', 'out'];
+  const after = items.reduce((m, a) => Math.max(m, a.start + a.duration), 0);
+  if (transformCandidates(slide, objectId, after + 1.5).length) roles.push('transform');
+  return roles;
 }
 
+/** A new effect; a transform turns the object into the first possible other object. */
 export function newItem(slide: Slide, objectId: string, effect: string, at: number): TimelineItem {
   const items = itemsOf(slide, objectId);
-  const after = items.reduce((m, a) => Math.max(m, a.start + a.duration), 0);
-  return {
-    id: newId('a', slideIds(slide)),
-    effect,
-    target: objectId,
-    start: roundTime(Math.max(after, at)), // at the playhead, or after the object's last effect
-    duration: EFFECTS[effect] === 'emphasis' ? 1 : 1.5,
-    easing: 'smooth',
-    params: { shift: 'none' },
-  };
+  const from = transformInto(slide, objectId);
+  const after = items.reduce((m, a) => Math.max(m, a.start + a.duration), from ? from.start + from.duration : 0);
+  const role = EFFECTS[effect];
+  const start = roundTime(Math.max(after, at)); // at the playhead, or after the object's last effect
+  // Drawing a figure in code order takes longer, at a steady pen speed.
+  const duration = effect === 'DrawInOrder' ? 4 : role === 'emphasis' ? 1 : 1.5;
+  const easing = effect === 'DrawInOrder' ? 'linear' : 'smooth';
+  const params: TimelineItem['params'] = { shift: 'none' };
+  // The caller sets params.into with setTransformInto, which also removes that object's entrance.
+  if (role === 'transform') params.into = transformCandidates(slide, objectId, start + duration)[0]?.id ?? null;
+  return { id: newId('a', slideIds(slide)), effect, target: objectId, start, duration, easing, params };
 }
 
 export function newMath(slide: Slide, latex = 'f(x) = x^2'): MathObject {
@@ -249,6 +322,17 @@ export function newText(slide: Slide, aspect: Aspect, text = 'Soit $f$ une fonct
   };
 }
 
+/** Axes and a parabola: a starting point to edit. */
+export const FIGURE_SAMPLE = String.raw`\begin{tikzpicture}
+  \draw[->] (-2,0) -- (2,0) node[right] {$x$};
+  \draw[->] (0,-0.5) -- (0,3) node[above] {$y$};
+  \draw[thick, orange, domain=-1.6:1.6, smooth] plot (\x, {\x*\x});
+\end{tikzpicture}`;
+
+export function newFigure(slide: Slide, tikz = FIGURE_SAMPLE): FigureObject {
+  return { id: newId('o', slideIds(slide)), type: 'figure', tikz, position: [0, 0], scale: 1, color: '#ffffff' };
+}
+
 export function newSlide(): Slide {
   const slide: Slide = { id: randomSlideId(), title: '', notes: '', objects: [], timeline: [], audio: [], duration: 'auto' };
   const obj = newMath(slide, 'a^2 + b^2 = c^2');
@@ -260,7 +344,7 @@ export function newSlide(): Slide {
 // ---- instant preview state -------------------------------------------------------
 
 export interface Helper {
-  kind: 'circumscribe' | 'flash' | 'focus';
+  kind: 'circumscribe' | 'flash' | 'focus' | 'underline';
   progress: number;
   color: string;
 }
@@ -274,10 +358,21 @@ export interface ObjState {
   dx: number; // Manim units
   dy: number;
   rotate: number; // degrees
+  /** CSS transform-origin for the scale (GrowFromEdge grows from an edge). */
+  origin: string;
   tint: string | null;
   tintAmount: number;
   helper: Helper | null;
 }
+
+/** GrowFromEdge: the edge the object grows from ("none" is Manim's default, the bottom). */
+const EDGE_ORIGIN: Record<string, string> = {
+  none: '50% 100%',
+  down: '50% 100%',
+  up: '50% 0%',
+  left: '0% 50%',
+  right: '100% 50%',
+};
 
 const SHIFT_VEC: Record<string, [number, number]> = {
   none: [0, 0],
@@ -290,21 +385,45 @@ const SHIFT_VEC: Record<string, [number, number]> = {
 /** Approximate what Manim shows for one object at time t (seconds from slide start). */
 export function stateAt(slide: Slide, obj: SlideObject, t: number): ObjState {
   const s: ObjState = {
-    visible: true, opacity: 1, reveal: 1, scale: 1, dx: 0, dy: 0, rotate: 0, tint: null, tintAmount: 0, helper: null,
+    visible: true, opacity: 1, reveal: 1, scale: 1, dx: 0, dy: 0, rotate: 0, origin: '50% 50%', tint: null, tintAmount: 0,
+    helper: null,
   };
   const items = itemsOf(slide, obj.id);
   if (items.length && EFFECTS[items[0].effect] === 'in' && t < items[0].start) {
     s.visible = false;
     return s;
   }
+  // Brought by a transform: hidden before it, then arriving from the other object's place.
+  // (The render matches shapes or morphs them; the preview fades one into the other.)
+  const from = transformInto(slide, obj.id);
+  if (from) {
+    if (t < from.start) {
+      s.visible = false;
+      return s;
+    }
+    if (t < from.start + from.duration) {
+      const e = (RATE[from.easing] ?? RATE.smooth)((t - from.start) / from.duration);
+      const src = slide.objects.find((o) => o.id === from.target);
+      s.opacity = e;
+      if (src) {
+        s.dx = (src.position[0] - obj.position[0]) * (1 - e);
+        s.dy = (src.position[1] - obj.position[1]) * (1 - e);
+      }
+      return s;
+    }
+  }
   for (const a of items) {
     if (t < a.start) break;
     const end = a.start + a.duration;
     const role = EFFECTS[a.effect];
     if (t >= end) {
-      if (role === 'out') {
+      if (role === 'out' || role === 'transform') {
         s.visible = false;
         return s;
+      }
+      if (a.effect === 'FadeToColor') {
+        s.tint = a.params?.color || HIGHLIGHT; // the new colour stays
+        s.tintAmount = 1;
       }
       continue;
     }
@@ -326,6 +445,46 @@ export function stateAt(slide: Slide, obj: SlideObject, t: number): ObjState {
       case 'GrowFromCenter':
         s.scale = e;
         break;
+      case 'GrowFromEdge':
+        s.scale = e;
+        s.origin = EDGE_ORIGIN[a.params?.shift ?? 'none'] ?? EDGE_ORIGIN.none;
+        break;
+      case 'SpinInFromNothing':
+        s.scale = e;
+        s.rotate = -90 * (1 - e);
+        break;
+      case 'SpiralIn':
+        s.scale = e;
+        s.opacity = e;
+        s.rotate = -180 * (1 - e);
+        break;
+      case 'AddTextLetterByLetter':
+        s.reveal = p; // Manim reveals letters at a steady pace
+        break;
+      case 'DrawInOrder':
+        s.reveal = e; // the render draws part by part in code order; the preview reveals left to right
+        break;
+      case 'Blink':
+        s.opacity = Math.floor(p * 4) % 2 === 1 ? 0 : 1;
+        break;
+      case 'FadeToColor':
+        s.tint = color;
+        s.tintAmount = e;
+        break;
+      case 'ShowPassingFlash':
+        s.helper = { kind: 'underline', progress: p, color };
+        break;
+      case 'TransformMatchingShapes':
+      case 'ReplacementTransform':
+      case 'FadeTransform': {
+        const into = slide.objects.find((o) => o.id === a.params?.into);
+        s.opacity = 1 - e;
+        if (into) {
+          s.dx = (into.position[0] - obj.position[0]) * e;
+          s.dy = (into.position[1] - obj.position[1]) * e;
+        }
+        break;
+      }
       case 'FadeOut':
         s.opacity = 1 - e;
         s.dx = sx * e;

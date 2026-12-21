@@ -17,12 +17,17 @@ import {
   lastEnd,
   MAX_DURATION,
   MIN_DURATION,
+  objectLabel,
   POS_MAX,
   SHIFTS,
   SWATCHES,
   TEXT_WIDTH_MAX,
   TEXT_WIDTH_MIN,
+  setTransformInto,
+  transformCandidates,
 } from './model';
+import { colorSelection } from './colors';
+import { figureEvents, figurePreview } from './figures';
 import type { Selection } from './timeline';
 
 export type DocEdit = { key: string; fn: (doc: ProjectDocument, slide: Slide) => void };
@@ -97,6 +102,40 @@ export class EditorInspector extends LitElement {
     audio {
       width: 100%;
     }
+    .inks {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .ink {
+      width: 22px;
+      height: 22px;
+      padding: 0;
+      border-radius: 50%;
+      border: 1px solid rgba(255, 255, 255, 0.3);
+      cursor: pointer;
+    }
+    .ink:hover,
+    .ink:focus-visible {
+      outline: 2px solid var(--spectrum-accent-visual-color);
+      outline-offset: 1px;
+    }
+    .ink.none {
+      background: var(--spectrum-gray-200);
+      color: var(--spectrum-gray-800);
+      font: 14px/1 system-ui, sans-serif;
+    }
+    .mono {
+      /* The code only: the help text under it keeps the interface font. */
+      --mod-textfield-font-family: ui-monospace, 'IBM Plex Mono', monospace;
+    }
+    .tex-log {
+      margin: 4px 0 0;
+      white-space: pre-wrap;
+      font: 11px/1.35 ui-monospace, monospace;
+      max-height: 8em;
+      overflow: auto;
+    }
     .ltr {
       direction: ltr;
     }
@@ -140,6 +179,9 @@ export class EditorInspector extends LitElement {
     }
     .dot.out {
       background: rgb(var(--spectrum-fuchsia-700-rgb));
+    }
+    .dot.transform {
+      background: rgb(var(--spectrum-orange-800-rgb, 166, 72, 0));
     }
     .time {
       margin-inline-start: auto;
@@ -191,7 +233,7 @@ export class EditorInspector extends LitElement {
       selects="single"
       rounding="full"
       density="compact"
-      .selected=${[selected.toLowerCase()]}
+      .selected=${selected ? [selected.toLowerCase()] : []}
       ?disabled=${this.readonly}
       @change=${(e: Event) => {
         const picked = (e.target as HTMLElement & { selected: string[] }).selected[0];
@@ -269,14 +311,69 @@ export class EditorInspector extends LitElement {
     `;
   }
 
+  /** An error under a source box; a TikZ compile error shows TeX's own first lines. */
+  private errorText(e: LatexError) {
+    if (e.code === 'tikz_error') return html`${t('figure_tikz_error')}<pre class="tex-log">${e.detail}</pre>`;
+    return tMaybe(`latex_${e.code}`, 'err_generic', { detail: e.detail });
+  }
+
+  private onFigures = () => this.requestUpdate();
+  private inkHint = '';
+
+  /** Colour the words selected in the source field (the whole object when none are selected). */
+  private inkSelection(obj: SlideObject, color: string | null) {
+    const field = this.renderRoot.querySelector('sp-textfield.src');
+    const ta = field?.shadowRoot?.querySelector('textarea');
+    if (!ta) return;
+    if (ta.selectionStart === ta.selectionEnd) {
+      if (color) this.editObject(obj, 'color', (o) => (o.color = color));
+      this.inkHint = color ? '' : t('ink_hint');
+      this.requestUpdate();
+      return;
+    }
+    const r = colorSelection(ta.value, ta.selectionStart, ta.selectionEnd, color);
+    this.inkHint = r ? '' : color ? t('ink_cut') : t('ink_hint');
+    this.requestUpdate();
+    if (!r) return;
+    this.emit('latex-input', { objectId: obj.id, value: r.value });
+    // Keep the coloured words selected, to change their colour again.
+    void this.updateComplete.then(() => {
+      ta.focus();
+      ta.setSelectionRange(r.start, r.end);
+    });
+  }
+
+  connectedCallback() {
+    super.connectedCallback();
+    figureEvents.addEventListener('change', this.onFigures);
+  }
+
+  disconnectedCallback() {
+    figureEvents.removeEventListener('change', this.onFigures);
+    super.disconnectedCallback();
+  }
+
   private renderObject(obj: SlideObject) {
-    const errors = this.latexErrors[obj.id] ?? [];
+    let errors = this.latexErrors[obj.id] ?? [];
+    if (obj.type === 'figure' && errors.length === 0) {
+      // Allowed but not valid TikZ: show TeX's message from the preview compile.
+      const { state, stale } = figurePreview(`${this.slide.id}/${obj.id}`, obj.tikz, obj.color);
+      if (state.status === 'error' && !stale) errors = [state.error];
+    }
     const roles = this.readonly ? [] : addableRoles(this.slide, obj.id);
     return html`
       <section>
-        <h2>${obj.type === 'math' ? t('formula') : t('text_object')}</h2>
-        ${obj.type === 'math'
-          ? html`<sp-textfield class="ltr" multiline grows spellcheck="false" label=${t('formula')} .value=${obj.latex}
+        <h2>${obj.type === 'math' ? t('formula') : obj.type === 'figure' ? t('figure_object') : t('text_object')}</h2>
+        ${obj.type === 'figure'
+          ? html`<sp-textfield class="ltr mono" multiline grows spellcheck="false" label=${t('figure_object')} .value=${obj.tikz}
+              ?readonly=${this.readonly} ?invalid=${errors.length > 0}
+              @input=${(e: Event) => this.emit('latex-input', { objectId: obj.id, value: this.val(e) })}>
+              ${errors.length
+                ? html`<sp-help-text slot="negative-help-text">${this.errorText(errors[0])}</sp-help-text>`
+                : html`<sp-help-text slot="help-text">${t('figure_help')}</sp-help-text>`}
+            </sp-textfield>`
+          : obj.type === 'math'
+          ? html`<sp-textfield class="ltr src" multiline grows spellcheck="false" label=${t('formula')} .value=${obj.latex}
               ?readonly=${this.readonly} ?invalid=${errors.length > 0}
               @input=${(e: Event) => this.emit('latex-input', { objectId: obj.id, value: this.val(e) })}>
               ${errors.length
@@ -284,7 +381,7 @@ export class EditorInspector extends LitElement {
                     ${tMaybe(`latex_${errors[0].code}`, 'err_generic', { detail: errors[0].detail })}</sp-help-text>`
                 : html`<sp-help-text dir="auto" slot="help-text">${t('formula_help')}</sp-help-text>`}
             </sp-textfield>`
-          : html`<sp-textfield multiline grows spellcheck="true" lang="fr" label=${t('text_object')} .value=${obj.text}
+          : html`<sp-textfield class="src" multiline grows spellcheck="true" lang="fr" label=${t('text_object')} .value=${obj.text}
                 ?readonly=${this.readonly} ?invalid=${errors.length > 0}
                 @input=${(e: Event) => this.emit('latex-input', { objectId: obj.id, value: this.val(e) })}>
                 ${errors.length
@@ -304,9 +401,24 @@ export class EditorInspector extends LitElement {
                   <sp-menu-item value="left">${t('align_left')}</sp-menu-item>
                 </sp-picker>
               </div>`}
+        ${obj.type === 'figure' || this.readonly
+          ? nothing
+          : html`<div class="field">
+              <sp-field-label>${t('ink_selection')}</sp-field-label>
+              <div class="inks">
+                ${SWATCHES.map(
+                  (c) => html`<button class="ink" style="background:${c}" title=${c} aria-label=${c}
+                    @pointerdown=${(e: Event) => e.preventDefault()} @click=${() => this.inkSelection(obj, c)}></button>`,
+                )}
+                <button class="ink none" title=${t('ink_remove')} aria-label=${t('ink_remove')}
+                  @pointerdown=${(e: Event) => e.preventDefault()} @click=${() => this.inkSelection(obj, null)}>×</button>
+              </div>
+              <p class="hint">${this.inkHint || t('ink_hint')}</p>
+            </div>`}
         <div class="field">
-          <sp-field-label>${t('color')}</sp-field-label>
+          <sp-field-label>${obj.type === 'figure' ? t('figure_color') : t('color')}</sp-field-label>
           ${this.swatches(obj.color, (c) => this.editObject(obj, 'color', (o) => (o.color = c)))}
+          ${obj.type === 'figure' ? html`<p class="hint">${t('figure_color_hint')}</p>` : nothing}
         </div>
         <div class="pair">
           <div class="field">
@@ -356,7 +468,31 @@ export class EditorInspector extends LitElement {
         ${this.readonly
           ? nothing
           : html`<sp-button variant="negative" treatment="outline" size="s"
-              @click=${() => this.emit('delete-object', { id: obj.id })}>${t('delete_object')}</sp-button>`}
+              @click=${() => this.emit('delete-objects', { ids: [obj.id] })}>${t('delete_object')}</sp-button>`}
+      </section>
+    `;
+  }
+
+  /** Several objects selected: what can be done to all of them at once. */
+  private renderObjects(objs: SlideObject[]) {
+    const ids = objs.map((o) => o.id);
+    const same = objs.every((o) => o.color.toLowerCase() === objs[0].color.toLowerCase());
+    return html`
+      <section>
+        <h2>${t('objects_selected', { n: objs.length })}</h2>
+        <div class="field">
+          <sp-field-label>${t('color')}</sp-field-label>
+          ${this.swatches(same ? objs[0].color : '', (c) =>
+            this.edit(`color:${ids.join()}`, (_doc, slide) => {
+              for (const o of slide.objects) if (ids.includes(o.id)) o.color = c;
+            }),
+          )}
+        </div>
+        <p class="hint">${t('objects_hint')}</p>
+        ${this.readonly
+          ? nothing
+          : html`<sp-button variant="negative" treatment="outline" size="s"
+              @click=${() => this.emit('delete-objects', { ids })}>${t('delete_objects', { n: objs.length })}</sp-button>`}
       </section>
     `;
   }
@@ -396,7 +532,19 @@ export class EditorInspector extends LitElement {
                 ${EASINGS.map((name) => html`<sp-menu-item value=${name}>${t(`easing_${name}` as MessageKey)}</sp-menu-item>`)}
               </sp-picker>
             </div>`}
-        ${HAS_SHIFT.has(item.effect)
+        ${role === 'transform' ? this.renderInto(item) : nothing}
+        ${item.effect === 'GrowFromEdge'
+          ? html`<div class="field">
+              <sp-field-label for="sh">${t('grow_edge')}</sp-field-label>
+              <sp-picker id="sh" label=${t('grow_edge')} .value=${(item.params?.shift ?? 'none') === 'none' ? 'down' : item.params.shift}
+                ?disabled=${this.readonly}
+                @change=${(e: Event) => this.editItem(item, 'shift', (a) => (a.params = { ...a.params, shift: this.val(e) }))}>
+                ${(['down', 'up', 'left', 'right'] as const).map(
+                  (s) => html`<sp-menu-item value=${s}>${t(`edge_${s}` as MessageKey)}</sp-menu-item>`,
+                )}
+              </sp-picker>
+            </div>`
+          : HAS_SHIFT.has(item.effect)
           ? html`<div class="field">
               <sp-field-label for="sh">${t('shift')}</sp-field-label>
               <sp-picker id="sh" label=${t('shift')} .value=${item.params?.shift ?? 'none'} ?disabled=${this.readonly}
@@ -425,6 +573,23 @@ export class EditorInspector extends LitElement {
               @click=${() => this.emit('delete-item', { id: item.id })}>${t('delete_effect')}</sp-button>`}
       </section>
     `;
+  }
+
+  /** A transform's other object: what this one becomes. */
+  private renderInto(item: TimelineItem) {
+    const choices = transformCandidates(this.slide, item.target, item.start + item.duration, item.id);
+    return html`<div class="field">
+      <sp-field-label for="into">${t('transform_into')}</sp-field-label>
+      <sp-picker id="into" label=${t('transform_into')} .value=${item.params?.into ?? ''} ?disabled=${this.readonly}
+        @change=${(e: Event) =>
+          this.edit(`into:${item.id}`, (_doc, slide) => {
+            const a = slide.timeline.find((x) => x.id === item.id);
+            if (a) setTransformInto(slide, a, this.val(e));
+          })}>
+        ${choices.map((o) => html`<sp-menu-item value=${o.id}>${objectLabel(o)}</sp-menu-item>`)}
+      </sp-picker>
+      <p class="hint">${t('transform_hint')}</p>
+    </div>`;
   }
 
   private renderClip(clip: AudioClip) {
@@ -471,6 +636,11 @@ export class EditorInspector extends LitElement {
     if (sel?.kind === 'object') {
       const obj = this.slide.objects.find((o) => o.id === sel.id);
       if (obj) return this.renderObject(obj);
+    }
+    if (sel?.kind === 'objects') {
+      const objs = this.slide.objects.filter((o) => sel.ids.includes(o.id));
+      if (objs.length > 1) return this.renderObjects(objs);
+      if (objs.length) return this.renderObject(objs[0]);
     }
     if (sel?.kind === 'item') {
       const item = this.slide.timeline.find((a) => a.id === sel.id);

@@ -15,7 +15,7 @@ from typing import Annotated, Literal, Union
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from .latex import check_latex, check_text
+from .latex import MAX_FIGURE_LENGTH, check_figure, check_latex, check_text
 
 Id = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{1,32}$")]
 AssetId = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
@@ -39,12 +39,19 @@ Easing = Literal[
 ]
 
 # effect name -> role. "in" effects bring an object on screen, "out" effects
-# remove it, "emphasis" effects act on an object that is already visible.
+# remove it, "emphasis" effects act on an object that is already visible, and
+# "transform" effects turn the object into another one (params.into), which
+# appears through it.
 EFFECTS: dict[str, str] = {
     "Write": "in",
     "Create": "in",
     "FadeIn": "in",
     "GrowFromCenter": "in",
+    "GrowFromEdge": "in",
+    "SpinInFromNothing": "in",
+    "SpiralIn": "in",
+    "AddTextLetterByLetter": "in",
+    "DrawInOrder": "in",  # Maniroc's own: drawn part by part in source order (runtime.DrawInOrder)
     "DrawBorderThenFill": "in",
     "FadeOut": "out",
     "Unwrite": "out",
@@ -56,6 +63,12 @@ EFFECTS: dict[str, str] = {
     "Wiggle": "emphasis",
     "FocusOn": "emphasis",
     "ApplyWave": "emphasis",
+    "Blink": "emphasis",
+    "FadeToColor": "emphasis",
+    "ShowPassingFlash": "emphasis",
+    "TransformMatchingShapes": "transform",
+    "ReplacementTransform": "transform",
+    "FadeTransform": "transform",
 }
 EffectName = Literal[tuple(EFFECTS)]  # type: ignore[valid-type]
 
@@ -110,13 +123,35 @@ class TextObject(Strict):
         return v
 
 
-SlideObject = Annotated[Union[MathObject, TextObject], Field(discriminator="type")]
+class FigureObject(Strict):
+    """A TikZ picture (pgfplots allowed). ``color`` is the default ink: TikZ draws in it
+    unless the figure names its own colours."""
+
+    id: Id
+    type: Literal["figure"]
+    tikz: Annotated[str, Field(min_length=1, max_length=MAX_FIGURE_LENGTH)]
+    position: tuple[Coord, Coord] = (0.0, 0.0)
+    scale: Annotated[float, Field(ge=0.1, le=5.0)] = 1.0
+    color: Color = "#ffffff"
+
+    @field_validator("tikz")
+    @classmethod
+    def _tikz_allowed(cls, v: str) -> str:
+        errors = check_figure(v)
+        if errors:
+            first = errors[0]
+            raise ValueError(f"latex:{first.code}:{first.position}:{first.detail}")
+        return v
+
+
+SlideObject = Annotated[Union[MathObject, TextObject, FigureObject], Field(discriminator="type")]
 
 
 class EffectParams(Strict):
     color: Color | None = None
     shift: Literal["none", "up", "down", "left", "right"] = "none"
     scale: Annotated[float, Field(ge=0.2, le=3.0)] | None = None
+    into: Id | None = None  # transform effects: the object this one becomes
 
 
 class TimelineItem(Strict):
@@ -181,11 +216,26 @@ class Slide(Strict):
                     raise ValueError(f"timeline:overlap:{prev.id}:{cur.id}")
             roles = [a.role for a in items]
             # An "in" effect can only be the object's first effect, and nothing
-            # may follow an "out" effect.
+            # may follow an "out" or a "transform" effect.
             if "in" in roles[1:]:
                 raise ValueError(f"timeline:enter_not_first:{target}")
-            if "out" in roles[:-1]:
+            if "out" in roles[:-1] or "transform" in roles[:-1]:
                 raise ValueError(f"timeline:after_exit:{target}")
+        # A transform brings its "into" object on screen: that object has no entrance of
+        # its own, comes from one transform only, and its effects follow the transform.
+        into_seen: set[str] = set()
+        for item in self.timeline:
+            if item.role != "transform":
+                if item.params.into is not None:
+                    raise ValueError(f"timeline:into_without_transform:{item.id}")
+                continue
+            into = item.params.into
+            if into is None or into not in object_ids or into == item.target or into in into_seen:
+                raise ValueError(f"timeline:bad_transform:{item.id}")
+            into_seen.add(into)
+            for other in by_target.get(into, []):
+                if other.role == "in" or other.start < item.end - 1e-9:
+                    raise ValueError(f"timeline:before_transform:{other.id}")
         for clip in self.audio:
             if clip.end > MAX_SLIDE_SECONDS:
                 raise ValueError(f"audio:too_long:{clip.id}")

@@ -2,7 +2,13 @@ import { css, html, LitElement, nothing } from 'lit';
 import type { AudioClip, Slide, SlideObject, TimelineItem } from '../api';
 import { EFFECTS, formatTime, objectLabel, slideLength, snap } from './model';
 
-export type Selection = { kind: 'object' | 'item' | 'clip'; id: string } | null;
+/** One thing selected, or several objects (`objects` always holds at least two ids). */
+export type Selection = { kind: 'object' | 'item' | 'clip'; id: string } | { kind: 'objects'; ids: string[] } | null;
+
+export function objectSelection(ids: string[]): Selection {
+  if (ids.length > 1) return { kind: 'objects', ids };
+  return ids.length ? { kind: 'object', id: ids[0] } : null;
+}
 
 const LABEL_W = 168;
 const RULER_H = 26;
@@ -163,6 +169,9 @@ export class EditorTimeline extends LitElement {
     .clip.out {
       background: rgb(var(--spectrum-fuchsia-700-rgb));
     }
+    .clip.transform {
+      background: rgb(var(--spectrum-orange-800-rgb, 166, 72, 0));
+    }
     .clip.audio {
       background: rgb(var(--spectrum-orange-700-rgb, 203, 93, 0));
     }
@@ -246,6 +255,10 @@ export class EditorTimeline extends LitElement {
 
   private startDrag(e: PointerEvent, mode: DragMode, item?: TimelineItem, clip?: AudioClip) {
     e.stopPropagation();
+    if (item && (e.ctrlKey || e.metaKey)) {
+      this.emit('toggle-object', { id: item.target }); // an effect stands for its object
+      return;
+    }
     if (item) this.emit('select', { kind: 'item', id: item.id });
     if (clip) this.emit('select', { kind: 'clip', id: clip.id });
     if (mode !== 'scrub' && this.readonly) return;
@@ -274,7 +287,16 @@ export class EditorTimeline extends LitElement {
     this.drag = null;
   }
 
+  private onLabelClick(e: MouseEvent, obj: SlideObject) {
+    if (e.ctrlKey || e.metaKey) this.emit('toggle-object', { id: obj.id });
+    else this.emit('select', { kind: 'object', id: obj.id });
+  }
+
   private onRowDown(e: PointerEvent, obj: SlideObject) {
+    if (e.ctrlKey || e.metaKey) {
+      this.emit('toggle-object', { id: obj.id });
+      return;
+    }
     this.emit('select', { kind: 'object', id: obj.id });
     this.emit('seek', { time: snap(this.timeAt(e.clientX)) });
   }
@@ -348,10 +370,11 @@ export class EditorTimeline extends LitElement {
         </div>
         ${this.slide.objects.length === 0 ? html`<div class="empty">${this.emptyLabel}</div>` : nothing}
         ${this.slide.objects.map((obj) => {
-          const sel = this.selection?.kind === 'object' && this.selection.id === obj.id;
+          const s = this.selection;
+          const sel = s?.kind === 'objects' ? s.ids.includes(obj.id) : s?.kind === 'object' && s.id === obj.id;
           return html`
-            <div class="label ${sel ? 'selected' : ''}" @click=${() => this.emit('select', { kind: 'object', id: obj.id })}>
-              <span class="kind">${obj.type === 'math' ? 'ƒ' : 'T'}</span>
+            <div class="label ${sel ? 'selected' : ''}" @click=${(e: MouseEvent) => this.onLabelClick(e, obj)}>
+              <span class="kind">${obj.type === 'math' ? 'ƒ' : obj.type === 'figure' ? '◇' : 'T'}</span>
               <span class="name" dir="auto">${objectLabel(obj)}</span>
             </div>
             <div class="row" style="min-width:${width}px" @pointerdown=${(e: PointerEvent) => this.onRowDown(e, obj)}>
