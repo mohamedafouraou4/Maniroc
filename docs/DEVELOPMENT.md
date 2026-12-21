@@ -60,7 +60,7 @@ MANIROC_SECURE_COOKIES=0 .venv/bin/uvicorn maniroc.main:app --port 8000
 
 ```
 cd frontend
-IBM_TELEMETRY_DISABLED=true npm install   # the variable turns off Carbon's install-time telemetry
+npm install
 npm run dev        # http://localhost:5173, proxies /api to :8000
 npm run build      # writes frontend/dist, which the backend serves at http://localhost:8000
 ```

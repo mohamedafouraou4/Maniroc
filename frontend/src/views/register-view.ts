@@ -1,10 +1,10 @@
-import { css, html, LitElement } from 'lit';
+import { html } from 'lit';
 import { api } from '../api';
 import { t } from '../i18n';
 import { errorMessage } from '../notify';
-import { shared } from '../styles';
+import { LightElement, loadingLine, passwordField, textField } from './ui';
 
-export class RegisterView extends LitElement {
+export class RegisterView extends LightElement {
   static properties = {
     token: { type: String },
     fixedEmail: { state: true },
@@ -17,25 +17,6 @@ export class RegisterView extends LitElement {
   declare state: 'loading' | 'ready' | 'invalid';
   declare error: string;
   declare busy: boolean;
-
-  static styles = [
-    shared,
-    css`
-      .panel {
-        max-width: 30rem;
-        margin: var(--cds-spacing-10, 4rem) auto;
-      }
-      form {
-        display: flex;
-        flex-direction: column;
-        gap: var(--cds-spacing-06, 1.5rem);
-      }
-      cds-button {
-        max-width: none;
-        width: 100%;
-      }
-    `,
-  ];
 
   constructor() {
     super();
@@ -60,11 +41,12 @@ export class RegisterView extends LitElement {
   }
 
   private value(id: string): string {
-    return ((this.renderRoot as ShadowRoot).querySelector(`#${id}`) as HTMLInputElement).value;
+    return (this.renderRoot.querySelector(`#${id}`) as HTMLInputElement).value;
   }
 
   private async submit(e: Event) {
     e.preventDefault();
+    if (this.busy) return;
     const password = this.value('password');
     if (password.length < 10) {
       this.error = t('err_password_short');
@@ -89,41 +71,36 @@ export class RegisterView extends LitElement {
   }
 
   render() {
-    if (this.state === 'loading') {
-      return html`<div class="panel"><cds-inline-loading>${t('loading')}</cds-inline-loading></div>`;
-    }
+    if (this.state === 'loading') return html`<div class="container auth">${loadingLine()}</div>`;
     if (this.state === 'invalid') {
-      return html`<div class="panel stack">
-        <h1>${t('register_title')}</h1>
-        <cds-inline-notification kind="error" title=${t('invite_invalid')} hide-close-button open low-contrast></cds-inline-notification>
+      return html`<div class="container auth">
+        <div class="auth__head">
+          <h1>${t('register_title')}</h1>
+          <p class="form-error" role="alert">${t('invite_invalid')}</p>
+        </div>
       </div>`;
     }
     return html`
-      <div class="panel stack">
-        <h1>${t('register_title')}</h1>
-        <p class="muted">${t('register_intro')}</p>
-        <form @submit=${this.submit} @keydown=${(e: KeyboardEvent) => e.key === 'Enter' && this.submit(e)}>
-          <cds-text-input id="name" autocomplete="name" label=${t('display_name')}></cds-text-input>
-          <cds-text-input
-            id="email"
-            type="email"
-            autocomplete="username"
-            label=${t('email')}
-            value=${this.fixedEmail ?? ''}
-            ?readonly=${this.fixedEmail !== null}
-          ></cds-text-input>
-          <cds-password-input
-            id="password"
-            autocomplete="new-password"
-            label=${t('password')}
-            helper-text=${t('password_hint')}
-            show-password-label="Afficher"
-            hide-password-label="Masquer"
-          ></cds-password-input>
-          ${this.error
-            ? html`<cds-inline-notification kind="error" title=${this.error} hide-close-button open low-contrast></cds-inline-notification>`
-            : null}
-          <cds-button ?disabled=${this.busy} @click=${this.submit}>${t('create_account')}</cds-button>
+      <div class="container auth">
+        <div class="auth__head">
+          <h1>${t('register_title')}</h1>
+          <p class="lead">${t('register_intro')}</p>
+        </div>
+        <form class="auth__form" novalidate @submit=${this.submit}>
+          ${textField({ id: 'name', autocomplete: 'name', label: t('display_name') })}
+          ${textField({
+            id: 'email',
+            type: 'email',
+            autocomplete: 'username',
+            label: t('email'),
+            value: this.fixedEmail ?? '',
+            readonly: this.fixedEmail !== null,
+          })}
+          ${passwordField({ id: 'password', autocomplete: 'new-password', label: t('password'), helper: t('password_hint') })}
+          <p class="form-error" role="alert">${this.error}</p>
+          <button type="submit" class="btn btn--primary btn--block" ?disabled=${this.busy} aria-busy=${this.busy ? 'true' : 'false'}>
+            ${t('create_account')}
+          </button>
         </form>
       </div>
     `;

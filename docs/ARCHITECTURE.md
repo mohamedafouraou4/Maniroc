@@ -19,14 +19,14 @@ still need the owner's input.
 | Audio per slide | The tutor's voice recorded in the browser, or uploaded audio files, placed as clips on an audio track. No text-to-speech. |
 | French | Interface, guide and error messages in French only. |
 | Instagram Reels | Projects are 16:9 or 9:16; the frame, preview, render and export all follow the project format. |
-| Styling | IBM Carbon (web components) for the app pages; the video editor uses Adobe Spectrum 2 (dark), as in video tools. |
+| Styling | App pages: one stylesheet of our own (`frontend/src/styles/`, the dark "Console" theme: graphite, Host Grotesk, Atkinson Hyperlegible Mono, amber for people and the main action). The video editor uses Adobe Spectrum 2 (dark), as in video tools. |
 | Light, minimal requirements | Light browser bundle; server is a single Python process + worker + SQLite, no Redis or Postgres needed. |
 | Multi-tutor, opt-in visibility | Accounts, per-project visibility setting. |
 
 ## 2. Overall shape
 
 ```
-Browser (Carbon pages; editor: Spectrum Web Components + KaTeX)
+Browser (app pages: Lit + own stylesheet; editor: Spectrum Web Components + KaTeX)
    │  HTTPS (REST; the editor polls job status)
    ▼
 FastAPI app ── SQLite (users, projects, assets, jobs)
@@ -52,7 +52,7 @@ media/ (cached slide renders, audio assets, exports)
 | Job queue | A `render_jobs` table in SQLite, polled by worker processes | Avoids running Redis/Celery on a small server. |
 | Rendering | Manim Community Edition, Cairo renderer, `dvisvgm`, FFmpeg | Standard Manim toolchain; no GPU needed. |
 | Audio | FFmpeg (system build): uploads transcoded to AAC in the sandbox; per-slide mix with `amix`, then concat | No extra services. |
-| Frontend | TypeScript, Lit, Vite; IBM Carbon web components (app pages), Spectrum Web Components (editor) | Web components are light; each design system's own implementation. The editor and its Spectrum code load only when a project is opened. |
+| Frontend | TypeScript, Lit, Vite; app pages in plain HTML elements (light DOM) on `styles/app.css`, Spectrum Web Components (editor) | No component library on the app pages: native `<dialog>`, `<select>` and inputs, one stylesheet. The editor and its Spectrum code load only when a project is opened. |
 | Math preview | KaTeX | Fast in-browser LaTeX rendering for instant preview (formulas and inline `$…$` in text). |
 | Docs page | `marked` renders `frontend/public/guide/*.md` | The guide stays plain Markdown, easy to edit. |
 | Auth | Email + password (Argon2), httpOnly session cookie, invite-only sign-up | Tutors are a known group. |
@@ -190,7 +190,8 @@ backend/
   tests/
 frontend/
   src/
-    views/        # login, register, projects, guide, admin (Carbon); editor (Spectrum)
+    styles/       # tokens.css, base.css, app.css: the app pages' stylesheet
+    views/        # login, register, projects, guide, admin (light DOM, ui.ts helpers); editor (Spectrum)
     editor/       # stage, timeline, inspector, model, text preview, history
     i18n/fr.ts    # interface strings
   public/guide/   # format-latex.md, prompt-llm.md, exemple.tex
@@ -216,5 +217,4 @@ run.sh            # one-command local start
 
 ## 16. Licences to respect
 
-- Manim Community: MIT. KaTeX: MIT. Spectrum Web Components: Apache-2.0. Carbon web components and styles: Apache-2.0. IBM Plex fonts: OFL-1.1. marked: MIT.
-- Carbon's npm packages run IBM's install-time telemetry; set `IBM_TELEMETRY_DISABLED=true` when installing to turn it off (`run.sh` does).
+- Manim Community: MIT. KaTeX: MIT. Spectrum Web Components: Apache-2.0. IBM Plex Mono, Host Grotesk and Atkinson Hyperlegible Mono fonts: OFL-1.1. marked: MIT.

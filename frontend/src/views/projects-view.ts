@@ -1,10 +1,10 @@
-import { css, html, LitElement, nothing } from 'lit';
+import { html, nothing, type PropertyValues } from 'lit';
 import { api, ApiError, type Aspect, type ImportIssue, type ProjectSummary, type User, type Visibility } from '../api';
 import { formatDate, t, tMaybe, type MessageKey } from '../i18n';
 import { fr } from '../i18n/fr';
 import { errorMessage, toast } from '../notify';
 import { go } from '../router';
-import { shared } from '../styles';
+import { closeButton, LightElement, tabs, textField } from './ui';
 
 const VIS_KEY: Record<Visibility, MessageKey> = {
   private: 'vis_private',
@@ -23,7 +23,7 @@ function issueText(i: ImportIssue): string {
   return i.line > 0 ? t('import_line', { line: i.line, message }) : message;
 }
 
-export class ProjectsView extends LitElement {
+export class ProjectsView extends LightElement {
   static properties = {
     user: { attribute: false },
     tab: { state: true },
@@ -37,6 +37,7 @@ export class ProjectsView extends LitElement {
     texName: { state: true },
     issues: { state: true },
     formError: { state: true },
+    loadError: { state: true },
   };
   declare user: User;
   declare tab: 'mine' | 'team';
@@ -50,74 +51,8 @@ export class ProjectsView extends LitElement {
   declare texName: string;
   declare issues: ImportIssue[];
   declare formError: string;
+  declare loadError: string;
   private texSource = '';
-
-  static styles = [
-    shared,
-    css`
-      .head {
-        display: flex;
-        align-items: flex-end;
-        gap: var(--cds-spacing-05, 1rem);
-        flex-wrap: wrap;
-      }
-      .head .actions {
-        display: flex;
-        gap: 1px;
-        margin-inline-start: auto;
-      }
-      .grid {
-        display: grid;
-        grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr));
-        gap: var(--cds-spacing-05, 1rem);
-      }
-      cds-tile {
-        display: flex;
-        flex-direction: column;
-        gap: var(--cds-spacing-04, 0.75rem);
-        min-height: 11rem;
-      }
-      cds-tile h3 {
-        overflow-wrap: anywhere;
-      }
-      .tags {
-        display: flex;
-        flex-wrap: wrap;
-        gap: var(--cds-spacing-02, 0.25rem);
-        margin-inline-start: calc(-1 * var(--cds-spacing-02, 0.25rem));
-      }
-      .tile-actions {
-        display: flex;
-        gap: var(--cds-spacing-03, 0.5rem);
-        margin-top: auto;
-      }
-      .form {
-        display: flex;
-        flex-direction: column;
-        gap: var(--cds-spacing-06, 1.5rem);
-      }
-      .file-row {
-        display: flex;
-        align-items: center;
-        gap: var(--cds-spacing-04, 0.75rem);
-      }
-      input[type='file'] {
-        display: none;
-      }
-      .issues {
-        margin: 0;
-        padding-inline-start: var(--cds-spacing-06, 1.5rem);
-        color: var(--cds-text-error);
-        font-size: var(--cds-body-compact-01-font-size, 0.875rem);
-        line-height: 1.5;
-        max-height: 12rem;
-        overflow: auto;
-      }
-      cds-tabs {
-        margin-block-end: var(--cds-spacing-03, 0.5rem);
-      }
-    `,
-  ];
 
   constructor() {
     super();
@@ -132,6 +67,7 @@ export class ProjectsView extends LitElement {
     this.texName = '';
     this.issues = [];
     this.formError = '';
+    this.loadError = '';
   }
 
   connectedCallback() {
@@ -140,22 +76,48 @@ export class ProjectsView extends LitElement {
   }
 
   private $(selector: string) {
-    return (this.renderRoot as ShadowRoot).querySelector(selector) as HTMLInputElement | null;
+    return this.renderRoot.querySelector(selector) as HTMLInputElement | null;
+  }
+
+  /** Each dialog is a native <dialog>, opened as a modal while `dialog` names it. */
+  updated(changed: PropertyValues<this>) {
+    if (!changed.has('dialog')) return;
+    for (const name of ['new', 'import', 'delete'] as const) {
+      const d = this.renderRoot.querySelector(`#dlg-${name}`) as HTMLDialogElement | null;
+      if (!d) continue;
+      if (this.dialog === name && !d.open) d.showModal();
+      else if (this.dialog !== name && d.open) d.close();
+    }
+  }
+
+  /** Escape asks to close; nothing closes while a request is running. */
+  private onCancel(e: Event) {
+    e.preventDefault();
+    this.close();
+  }
+
+  /** The browser may still close a dialog on its own (a repeated Escape): keep `dialog` in step. */
+  private onClosed(e: Event) {
+    // The close event arrives a task later: ignore it if the dialog was opened again meanwhile.
+    const d = e.target as HTMLDialogElement;
+    if (!d.open && d.id === `dlg-${this.dialog}`) this.dialog = 'none';
   }
 
   private async load() {
     this.loading = true;
+    this.loadError = '';
     try {
       this.items = await api.projects(this.tab);
     } catch (e) {
-      toast(errorMessage(e), 'negative');
+      this.items = [];
+      this.loadError = errorMessage(e);
+      toast(this.loadError, 'negative');
     } finally {
       this.loading = false;
     }
   }
 
-  private selectTab(e: CustomEvent<{ item: HTMLElement & { value: string } }>) {
-    const tab = e.detail.item.value as 'mine' | 'team';
+  private selectTab(tab: 'mine' | 'team') {
     if (tab === this.tab) return;
     this.tab = tab;
     void this.load();
@@ -256,156 +218,213 @@ export class ProjectsView extends LitElement {
     }
   }
 
-  private renderTile(p: ProjectSummary) {
-    return html`
-      <cds-tile>
-        <h3>${p.title}</h3>
-        <div class="tags">
-          <cds-tag size="sm" type=${p.aspect === '9:16' ? 'purple' : 'cool-gray'}>
-            ${p.aspect === '9:16' ? t('format_916_short') : t('format_169_short')}
-          </cds-tag>
-          <cds-tag size="sm" type=${p.visibility === 'private' ? 'gray' : 'blue'}>${t(VIS_KEY[p.visibility])}</cds-tag>
-        </div>
-        <p class="muted">
-          ${p.is_owner ? nothing : html`${t('by', { name: p.owner_name })} · `}${t('updated', {
-            date: formatDate(p.updated_at),
-          })}
-        </p>
-        <div class="tile-actions">
-          <cds-button size="sm" kind="tertiary" href=${`#/projects/${p.id}`}>${t('open')}</cds-button>
-          ${p.is_owner
-            ? html`<cds-button size="sm" kind="ghost" @click=${() => this.open('delete', p)}>${t('delete')}</cds-button>`
-            : nothing}
-        </div>
-      </cds-tile>
-    `;
+  /** The project's frame, drawn to scale: wide for 16:9, tall for a 9:16 Reel. */
+  private renderFormat(aspect: Aspect) {
+    const tall = aspect === '9:16';
+    return html`<span class="format">
+      <span class="frame-slot" aria-hidden="true"><span class="frame ${tall ? 'frame--tall' : 'frame--wide'}"></span></span>
+      <span class="measured">${tall ? t('format_916_short') : t('format_169_short')}</span>
+    </span>`;
+  }
+
+  private renderRow(p: ProjectSummary, showOwner: boolean) {
+    return html`<tr>
+      <td class="projects__format">${this.renderFormat(p.aspect)}</td>
+      <td class="projects__title">${p.title}</td>
+      <td data-label=${t('col_visibility')}>
+        <span class="chip ${p.visibility === 'private' ? 'chip--private' : 'chip--shared'}">${t(VIS_KEY[p.visibility])}</span>
+      </td>
+      ${showOwner ? html`<td class="person" data-label=${t('col_owner')}>${p.is_owner ? '' : p.owner_name}</td>` : nothing}
+      <td data-label=${t('col_updated')}><time class="measured" datetime=${p.updated_at}>${formatDate(p.updated_at)}</time></td>
+      <td class="projects__actions">
+        <a class="btn btn--sm" href=${`#/projects/${p.id}`}>${t('open')}</a>
+        ${p.is_owner
+          ? html`<button type="button" class="btn btn--sm btn--text btn--destructive" @click=${() => this.open('delete', p)}>${t('delete')}</button>`
+          : nothing}
+      </td>
+    </tr>`;
   }
 
   private renderList() {
-    if (this.loading) return html`<cds-inline-loading>${t('loading')}</cds-inline-loading>`;
-    if (this.items.length === 0) {
-      return html`<p class="muted">${this.tab === 'mine' ? t('no_projects') : t('no_team_projects')}</p>`;
+    const showOwner = this.tab === 'team';
+    const head = html`<thead>
+      <tr>
+        <th scope="col">${t('format')}</th>
+        <th scope="col">${t('col_title')}</th>
+        <th scope="col">${t('col_visibility')}</th>
+        ${showOwner ? html`<th scope="col">${t('col_owner')}</th>` : nothing}
+        <th scope="col">${t('col_updated')}</th>
+        <th scope="col"><span class="visually-hidden">${t('col_actions')}</span></th>
+      </tr>
+    </thead>`;
+    if (this.loading) {
+      // Placeholder rows in the shape of what is coming.
+      const bone = html`<td><span class="bone"></span></td>`;
+      return html`<table class="data projects" aria-busy="true">
+        <caption class="visually-hidden">${t('loading')}</caption>
+        ${head}
+        <tbody>
+          ${[0, 1, 2].map(() => html`<tr class="is-placeholder">${bone}${bone}${bone}${showOwner ? bone : nothing}${bone}${bone}</tr>`)}
+        </tbody>
+      </table>`;
     }
-    return html`<div class="grid">${this.items.map((p) => this.renderTile(p))}</div>`;
+    if (this.loadError) return html`<p class="form-error empty" role="alert">${this.loadError}</p>`;
+    if (this.items.length === 0) {
+      return html`<p class="empty">${this.tab === 'mine' ? t('no_projects') : t('no_team_projects')}</p>`;
+    }
+    return html`<table class="data projects">
+      ${head}
+      <tbody>
+        ${this.items.map((p) => this.renderRow(p, showOwner))}
+      </tbody>
+    </table>`;
   }
 
   private renderError() {
-    return this.formError
-      ? html`<cds-inline-notification kind="error" title=${this.formError} hide-close-button open low-contrast></cds-inline-notification>`
-      : nothing;
+    return html`<p class="form-error" role="alert">${this.formError}</p>`;
   }
 
   private renderNewDialog() {
     return html`
-      <cds-modal ?open=${this.dialog === 'new'} @cds-modal-closed=${this.close} prevent-close-on-click-outside>
-        <cds-modal-header>
-          <cds-modal-close-button></cds-modal-close-button>
-          <cds-modal-heading>${t('new_project')}</cds-modal-heading>
-        </cds-modal-header>
-        <cds-modal-body>
-          <div class="form">
-            <cds-text-input id="new-title" label=${t('project_title')} data-modal-primary-focus></cds-text-input>
-            <cds-radio-button-group
-              legend-text=${t('format')}
-              name="aspect"
-              orientation="vertical"
-              value=${this.aspect}
-              @cds-radio-button-group-changed=${(e: CustomEvent<{ value: Aspect }>) => (this.aspect = e.detail.value)}
-            >
-              <cds-radio-button label-text=${t('format_169')} value="16:9" ?checked=${this.aspect === '16:9'}></cds-radio-button>
-              <cds-radio-button label-text=${t('format_916')} value="9:16" ?checked=${this.aspect === '9:16'}></cds-radio-button>
-            </cds-radio-button-group>
-            ${this.renderError()}
-          </div>
-        </cds-modal-body>
-        <cds-modal-footer>
-          <cds-modal-footer-button kind="secondary" data-modal-close>${t('cancel')}</cds-modal-footer-button>
-          <cds-modal-footer-button kind="primary" ?disabled=${this.busy} @click=${this.create}>${t('create')}</cds-modal-footer-button>
-        </cds-modal-footer>
-      </cds-modal>
+      <dialog id="dlg-new" class="dlg" aria-labelledby="dlg-new-title" @cancel=${this.onCancel} @close=${this.onClosed}>
+        <div class="dlg__head">
+          <h2 id="dlg-new-title">${t('new_project')}</h2>
+          ${closeButton(() => this.close())}
+        </div>
+        <div class="dlg__body">
+          ${textField({ id: 'new-title', label: t('project_title'), autofocus: true })}
+          <fieldset class="choice">
+            <legend class="field__label">${t('format')}</legend>
+            ${(['16:9', '9:16'] as const).map(
+              (a) => html`<label class="choice__item">
+                <input
+                  type="radio"
+                  name="aspect"
+                  value=${a}
+                  .checked=${this.aspect === a}
+                  @change=${() => (this.aspect = a)}
+                />
+                <span class="frame-slot" aria-hidden="true"><span class="frame ${a === '9:16' ? 'frame--tall' : 'frame--wide'}"></span></span>
+                <span>${a === '9:16' ? t('format_916') : t('format_169')}</span>
+              </label>`,
+            )}
+          </fieldset>
+          ${this.renderError()}
+        </div>
+        <div class="dlg__foot">
+          <button type="button" class="btn" @click=${this.close}>${t('cancel')}</button>
+          <button type="button" class="btn btn--primary" ?disabled=${this.busy} @click=${this.create}>${t('create')}</button>
+        </div>
+      </dialog>
     `;
   }
 
   private renderImportDialog() {
     return html`
-      <cds-modal size="lg" ?open=${this.dialog === 'import'} @cds-modal-closed=${this.close} prevent-close-on-click-outside>
-        <cds-modal-header>
-          <cds-modal-close-button></cds-modal-close-button>
-          <cds-modal-heading>${t('start_import')}</cds-modal-heading>
-        </cds-modal-header>
-        <cds-modal-body>
-          <div class="form">
-            <p>${t('import_help')} <cds-link href="#/guide">${t('open_guide')}</cds-link></p>
-            <div class="file-row">
-              <cds-button kind="tertiary" size="md" @click=${() => this.$('#tex-file')?.click()}>${t('choose_file')}</cds-button>
-              <input id="tex-file" type="file" accept=".tex,.txt,text/x-tex,text/plain" @change=${this.pickFile} />
-              <span class="mono">${this.texName}</span>
-            </div>
-            <cds-textarea id="tex-paste" label=${t('or_paste')} rows="8" class="mono"></cds-textarea>
-            <cds-text-input id="import-title" label=${t('project_title')} helper-text=${t('import_title_hint')}></cds-text-input>
-            <cds-select
-              label-text=${t('format')}
-              value=${this.importAspect || 'auto'}
-              @cds-select-selected=${(e: CustomEvent<{ value: string }>) =>
-                (this.importAspect = e.detail.value === 'auto' ? '' : (e.detail.value as Aspect))}
-            >
-              <cds-select-item value="auto">${t('format_auto')}</cds-select-item>
-              <cds-select-item value="16:9">${t('format_169')}</cds-select-item>
-              <cds-select-item value="9:16">${t('format_916')}</cds-select-item>
-            </cds-select>
-            ${this.issues.length
-              ? html`<cds-inline-notification kind="error" title=${t('import_failed')} hide-close-button open low-contrast>
-                  </cds-inline-notification>
-                  <ul class="issues">
-                    ${this.issues.map((i) => html`<li>${issueText(i)}</li>`)}
-                  </ul>`
-              : nothing}
-            ${this.renderError()}
+      <dialog id="dlg-import" class="dlg dlg--lg" aria-labelledby="dlg-import-title" @cancel=${this.onCancel} @close=${this.onClosed}>
+        <div class="dlg__head">
+          <h2 id="dlg-import-title">${t('start_import')}</h2>
+          ${closeButton(() => this.close())}
+        </div>
+        <div class="dlg__body">
+          <p>${t('import_help')} <a class="link" href="#/guide">${t('open_guide')}</a></p>
+          <div class="file-row">
+            <button type="button" class="btn" autofocus @click=${() => this.$('#tex-file')?.click()}>${t('choose_file')}</button>
+            <input id="tex-file" type="file" accept=".tex,.txt,text/x-tex,text/plain" hidden @change=${this.pickFile} />
+            <span class="measured">${this.texName}</span>
           </div>
-        </cds-modal-body>
-        <cds-modal-footer>
-          <cds-modal-footer-button kind="secondary" data-modal-close>${t('cancel')}</cds-modal-footer-button>
-          <cds-modal-footer-button kind="primary" ?disabled=${this.busy} @click=${this.importTex}>
+          <div class="field">
+            <label class="field__label" for="tex-paste">${t('or_paste')}</label>
+            <textarea id="tex-paste" name="tex-paste" class="input textarea mono" rows="8" spellcheck="false"></textarea>
+          </div>
+          ${textField({ id: 'import-title', label: t('project_title'), helper: t('import_title_hint') })}
+          <div class="field">
+            <label class="field__label" for="import-aspect">${t('format')}</label>
+            <div class="select">
+              <select
+                id="import-aspect"
+                class="input"
+                .value=${this.importAspect || 'auto'}
+                @change=${(e: Event) => {
+                  const v = (e.target as HTMLSelectElement).value;
+                  this.importAspect = v === 'auto' ? '' : (v as Aspect);
+                }}
+              >
+                <option value="auto">${t('format_auto')}</option>
+                <option value="16:9">${t('format_169')}</option>
+                <option value="9:16">${t('format_916')}</option>
+              </select>
+            </div>
+          </div>
+          ${this.issues.length
+            ? html`<div class="issues" role="alert">
+                <p class="issues__title">${t('import_failed')}</p>
+                <ul>
+                  ${this.issues.map((i) => html`<li>${issueText(i)}</li>`)}
+                </ul>
+              </div>`
+            : nothing}
+          ${this.renderError()}
+        </div>
+        <div class="dlg__foot">
+          <button type="button" class="btn" @click=${this.close}>${t('cancel')}</button>
+          <button type="button" class="btn btn--primary" ?disabled=${this.busy} @click=${this.importTex}>
             ${this.busy ? t('importing') : t('start_import')}
-          </cds-modal-footer-button>
-        </cds-modal-footer>
-      </cds-modal>
+          </button>
+        </div>
+      </dialog>
     `;
   }
 
   private renderDeleteDialog() {
     return html`
-      <cds-modal size="sm" alert ?open=${this.dialog === 'delete'} @cds-modal-closed=${this.close}>
-        <cds-modal-header>
-          <cds-modal-close-button></cds-modal-close-button>
-          <cds-modal-heading>${t('delete_project_title', { title: this.target?.title ?? '' })}</cds-modal-heading>
-        </cds-modal-header>
-        <cds-modal-body><p>${t('delete_project_body')}</p></cds-modal-body>
-        <cds-modal-footer>
-          <cds-modal-footer-button kind="secondary" data-modal-close>${t('cancel')}</cds-modal-footer-button>
-          <cds-modal-footer-button kind="danger" ?disabled=${this.busy} @click=${this.confirmDelete}>
+      <dialog
+        id="dlg-delete"
+        class="dlg dlg--sm"
+        role="alertdialog"
+        aria-labelledby="dlg-delete-title"
+        aria-describedby="dlg-delete-body"
+        @cancel=${this.onCancel} @close=${this.onClosed}
+        @click=${(e: Event) => e.target === e.currentTarget && this.close()}
+      >
+        <div class="dlg__head">
+          <h2 id="dlg-delete-title">${t('delete_project_title', { title: this.target?.title ?? '' })}</h2>
+          ${closeButton(() => this.close())}
+        </div>
+        <div class="dlg__body"><p id="dlg-delete-body">${t('delete_project_body')}</p></div>
+        <div class="dlg__foot">
+          <button type="button" class="btn" autofocus @click=${this.close}>${t('cancel')}</button>
+          <button type="button" class="btn btn--danger" ?disabled=${this.busy} @click=${this.confirmDelete}>
             ${t('confirm_delete')}
-          </cds-modal-footer-button>
-        </cds-modal-footer>
-      </cds-modal>
+          </button>
+        </div>
+      </dialog>
     `;
   }
 
   render() {
     return html`
-      <div class="page stack">
-        <div class="head">
+      <div class="container page">
+        <div class="page-head">
           <h1>${t('nav_projects')}</h1>
-          <div class="actions">
-            <cds-button kind="tertiary" @click=${() => this.open('import')}>${t('start_import')}</cds-button>
-            <cds-button kind="primary" @click=${() => this.open('new')}>${t('new_project')}</cds-button>
+          <div class="page-head__actions">
+            <button type="button" class="btn" @click=${() => this.open('import')}>${t('start_import')}</button>
+            <button type="button" class="btn btn--primary" @click=${() => this.open('new')}>${t('new_project')}</button>
           </div>
         </div>
-        <cds-tabs value=${this.tab} @cds-tabs-selected=${this.selectTab}>
-          <cds-tab value="mine">${t('my_projects')}</cds-tab>
-          <cds-tab value="team">${t('team_projects')}</cds-tab>
-        </cds-tabs>
-        ${this.renderList()}
+        ${tabs(
+          t('nav_projects'),
+          'projects',
+          [
+            { value: 'mine' as const, label: t('my_projects') },
+            { value: 'team' as const, label: t('team_projects') },
+          ],
+          this.tab,
+          (tab) => this.selectTab(tab),
+        )}
+        <div class="tabpanel" role="tabpanel" id="projects-panel" aria-labelledby=${`projects-tab-${this.tab}`}>
+          ${this.renderList()}
+        </div>
       </div>
       ${this.renderNewDialog()} ${this.renderImportDialog()} ${this.renderDeleteDialog()}
     `;

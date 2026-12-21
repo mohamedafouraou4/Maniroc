@@ -1,0 +1,162 @@
+import { html, LitElement, nothing } from 'lit';
+import { t } from '../i18n';
+
+/**
+ * Pages outside the editor render into the light DOM, so one stylesheet
+ * (styles/app.css on styles/tokens.css) styles them all. The editor keeps its shadow DOM.
+ */
+export class LightElement extends LitElement {
+  createRenderRoot() {
+    return this;
+  }
+}
+
+export interface TabItem<T extends string> {
+  value: T;
+  label: string;
+}
+
+/** Accessible tab strip: arrow keys, Home and End move between tabs and select them. */
+export function tabs<T extends string>(
+  label: string,
+  idPrefix: string,
+  items: TabItem<T>[],
+  current: T,
+  select: (value: T) => void,
+) {
+  const onKey = (e: KeyboardEvent) => {
+    const i = items.findIndex((x) => x.value === current);
+    const next =
+      e.key === 'ArrowRight' ? (i + 1) % items.length
+      : e.key === 'ArrowLeft' ? (i - 1 + items.length) % items.length
+      : e.key === 'Home' ? 0
+      : e.key === 'End' ? items.length - 1
+      : -1;
+    if (next < 0) return;
+    e.preventDefault();
+    select(items[next].value);
+    const strip = e.currentTarget as HTMLElement;
+    requestAnimationFrame(() => (strip.querySelector(`#${idPrefix}-tab-${items[next].value}`) as HTMLElement | null)?.focus());
+  };
+  return html`<div class="tabs" role="tablist" aria-label=${label} @keydown=${onKey}>
+    ${items.map(
+      (x) => html`<button
+        type="button"
+        class="tab"
+        role="tab"
+        id=${`${idPrefix}-tab-${x.value}`}
+        aria-controls=${`${idPrefix}-panel`}
+        aria-selected=${x.value === current ? 'true' : 'false'}
+        tabindex=${x.value === current ? 0 : -1}
+        @click=${() => select(x.value)}
+      >
+        ${x.label}
+      </button>`,
+    )}
+  </div>`;
+}
+
+interface FieldOptions {
+  id: string;
+  label: string;
+  type?: string;
+  autocomplete?: string;
+  helper?: string;
+  value?: string;
+  readonly?: boolean;
+  autofocus?: boolean;
+  mono?: boolean;
+}
+
+/** A labelled text input, with an optional helper line below it. */
+export function textField(o: FieldOptions) {
+  const help = o.helper ? `${o.id}-help` : undefined;
+  return html`<div class="field">
+    <label class="field__label" for=${o.id}>${o.label}</label>
+    <input
+      class="input ${o.mono ? 'mono' : ''}"
+      id=${o.id}
+      name=${o.id}
+      type=${o.type ?? 'text'}
+      autocomplete=${o.autocomplete ?? 'off'}
+      .value=${o.value ?? ''}
+      ?readonly=${o.readonly ?? false}
+      ?autofocus=${o.autofocus ?? false}
+      aria-describedby=${help ?? nothing}
+    />
+    ${o.helper ? html`<p class="field__help" id=${help}>${o.helper}</p>` : nothing}
+  </div>`;
+}
+
+/**
+ * Shows or hides the password typed in the field the button controls. Only attributes change:
+ * the two labels are both rendered by Lit and the stylesheet shows the one that applies.
+ */
+function togglePassword(e: Event) {
+  const button = e.currentTarget as HTMLButtonElement;
+  const input = document.getElementById(button.getAttribute('aria-controls') ?? '') as HTMLInputElement | null;
+  if (!input) return;
+  const show = input.type === 'password';
+  input.type = show ? 'text' : 'password';
+  button.toggleAttribute('data-shown', show);
+}
+
+/** A password input with a button that shows what was typed. */
+export function passwordField(o: FieldOptions) {
+  const help = o.helper ? `${o.id}-help` : undefined;
+  return html`<div class="field">
+    <label class="field__label" for=${o.id}>${o.label}</label>
+    <div class="field__wrap">
+      <input
+        class="input input--with-action"
+        id=${o.id}
+        name=${o.id}
+        type="password"
+        autocomplete=${o.autocomplete ?? 'current-password'}
+        aria-describedby=${help ?? nothing}
+      />
+      <button type="button" class="field__action swap" aria-controls=${o.id} @click=${togglePassword}>
+        <span class="swap__off">${t('show_password')}</span><span class="swap__on">${t('hide_password')}</span>
+      </button>
+    </div>
+    ${o.helper ? html`<p class="field__help" id=${help}>${o.helper}</p>` : nothing}
+  </div>`;
+}
+
+/** Copies `text`; the button's own label says it worked, for 2.5 s (an attribute swaps the label). */
+async function copyFrom(e: Event, text: string) {
+  const button = e.currentTarget as HTMLButtonElement;
+  try {
+    await navigator.clipboard.writeText(text);
+    button.dataset.copied = '';
+    setTimeout(() => delete button.dataset.copied, 2500);
+  } catch {
+    // Clipboard blocked (insecure context): select the link so it can be copied by hand.
+    const code = button.parentElement?.querySelector('code');
+    if (code) getSelection()?.selectAllChildren(code);
+  }
+}
+
+/** A link shown once (an invitation, a password reset), with a button that copies it. */
+export function copyLink(text: string) {
+  return html`<div class="copy-link">
+    <code class="copy-link__text">${text}</code>
+    <button type="button" class="btn btn--sm swap" @click=${(e: Event) => copyFrom(e, text)}>
+      <span class="swap__off">${t('copy')}</span><span class="swap__on">${t('copied')}</span>
+    </button>
+  </div>`;
+}
+
+/** A small spinner beside its label; it keeps turning under reduced motion, like any loader. */
+export function loadingLine() {
+  return html`<p class="loading" role="status"><span class="spinner keep-motion" aria-hidden="true"></span>${t('loading')}</p>`;
+}
+
+/** The close control in a dialog's head. */
+export function closeButton(onClose: () => void) {
+  return html`<button type="button" class="icon-btn" aria-label=${t('close')} @click=${onClose}>
+    <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+      <path d="M3.5 3.5l9 9m0-9l-9 9" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" fill="none" />
+    </svg>
+  </button>`;
+}

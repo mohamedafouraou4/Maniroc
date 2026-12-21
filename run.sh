@@ -47,11 +47,10 @@ fi
 
 # ---- frontend -----------------------------------------------------------------------
 # Reinstall when the lock file changed (new packages), not only on the first run.
-# IBM_TELEMETRY_DISABLED turns off the install-time telemetry of IBM's Carbon packages.
 if [[ ! -f "$FRONTEND/node_modules/.package-lock.json" ]] \
    || [[ "$FRONTEND/package-lock.json" -nt "$FRONTEND/node_modules/.package-lock.json" ]]; then
   say "Installing frontend packages"
-  (cd "$FRONTEND" && IBM_TELEMETRY_DISABLED=true npm ci --no-audit --no-fund)
+  (cd "$FRONTEND" && npm ci --no-audit --no-fund)
 fi
 dist_index="$FRONTEND/dist/index.html"
 if [[ ! -f "$dist_index" ]] || [[ -n "$(find "$FRONTEND/src" "$FRONTEND/index.html" "$FRONTEND/public" \

@@ -1,19 +1,10 @@
-import '@carbon/web-components/es/components/data-table/table.js';
-import '@carbon/web-components/es/components/data-table/table-head.js';
-import '@carbon/web-components/es/components/data-table/table-header-row.js';
-import '@carbon/web-components/es/components/data-table/table-header-cell.js';
-import '@carbon/web-components/es/components/data-table/table-body.js';
-import '@carbon/web-components/es/components/data-table/table-row.js';
-import '@carbon/web-components/es/components/data-table/table-cell.js';
-import '@carbon/web-components/es/components/number-input/number-input.js';
-import '@carbon/web-components/es/components/code-snippet/code-snippet.js';
-import { css, html, LitElement, nothing } from 'lit';
+import { html, nothing } from 'lit';
 import { api, type AdminUser, type Invite, type Role, type User } from '../api';
 import { formatDate, t } from '../i18n';
 import { errorMessage, toast } from '../notify';
-import { shared } from '../styles';
+import { copyLink, LightElement, textField } from './ui';
 
-export class AdminView extends LitElement {
+export class AdminView extends LightElement {
   static properties = {
     user: { attribute: false },
     invites: { state: true },
@@ -30,36 +21,6 @@ export class AdminView extends LitElement {
   declare inviteRole: Role;
   declare resetLink: { name: string; link: string } | null;
   declare busy: boolean;
-
-  static styles = [
-    shared,
-    css`
-      .invite-form {
-        display: grid;
-        grid-template-columns: minmax(12rem, 2fr) minmax(8rem, 1fr) minmax(8rem, 1fr) auto;
-        gap: var(--cds-spacing-05, 1rem);
-        align-items: end;
-      }
-      @media (max-width: 42rem) {
-        .invite-form {
-          grid-template-columns: 1fr;
-        }
-      }
-      cds-code-snippet {
-        max-width: 100%;
-      }
-      .actions {
-        display: flex;
-        flex-wrap: wrap;
-        gap: var(--cds-spacing-02, 0.25rem);
-      }
-      section {
-        display: flex;
-        flex-direction: column;
-        gap: var(--cds-spacing-05, 1rem);
-      }
-    `,
-  ];
 
   constructor() {
     super();
@@ -85,7 +46,7 @@ export class AdminView extends LitElement {
   }
 
   private async createInvite() {
-    const root = this.renderRoot as ShadowRoot;
+    const root = this.renderRoot;
     const email = (root.querySelector('#invite-email') as HTMLInputElement).value.trim();
     const days = Math.min(60, Math.max(1, Number((root.querySelector('#invite-days') as HTMLInputElement).value) || 7));
     this.busy = true;
@@ -126,104 +87,139 @@ export class AdminView extends LitElement {
   /** Buttons for one account. Nobody changes their own account here, and the main admin is protected. */
   private actions(u: AdminUser) {
     if (u.id === this.user.id || u.is_main_admin) return nothing;
-    return html`<div class="actions">
+    return html`<div class="row-actions">
       ${u.is_active
-        ? html`<cds-button kind="ghost" size="sm" @click=${() => this.makeResetLink(u)}>${t('reset_link')}</cds-button>`
+        ? html`<button type="button" class="btn btn--sm btn--text" @click=${() => this.makeResetLink(u)}>${t('reset_link')}</button>`
         : nothing}
-      <cds-button kind="ghost" size="sm" @click=${() => this.changeUser(u, { role: u.role === 'admin' ? 'tutor' : 'admin' })}>
+      <button
+        type="button"
+        class="btn btn--sm btn--text"
+        @click=${() => this.changeUser(u, { role: u.role === 'admin' ? 'tutor' : 'admin' })}
+      >
         ${u.role === 'admin' ? t('make_tutor') : t('make_admin')}
-      </cds-button>
-      <cds-button kind="ghost" size="sm" @click=${() => this.changeUser(u, { is_active: !u.is_active })}>
+      </button>
+      <button
+        type="button"
+        class="btn btn--sm btn--text ${u.is_active ? 'btn--destructive' : ''}"
+        @click=${() => this.changeUser(u, { is_active: !u.is_active })}
+      >
         ${u.is_active ? t('deactivate') : t('activate')}
-      </cds-button>
+      </button>
     </div>`;
+  }
+
+  private renderInvite() {
+    return html`<section class="panel admin__invite" aria-labelledby="invite-title">
+      <h2 id="invite-title">${t('invite_tutor')}</h2>
+      <form class="stack" novalidate @submit=${(e: Event) => (e.preventDefault(), this.createInvite())}>
+        ${textField({ id: 'invite-email', type: 'email', autocomplete: 'off', label: t('invite_email_optional') })}
+        <div class="admin__pair">
+          <div class="field">
+            <label class="field__label" for="invite-days">${t('invite_days')}</label>
+            <input class="input measured" id="invite-days" name="invite-days" type="number" inputmode="numeric" value="7" min="1" max="60" />
+          </div>
+          <div class="field">
+            <label class="field__label" for="invite-role">${t('invite_role')}</label>
+            <div class="select">
+              <select
+                id="invite-role"
+                class="input"
+                .value=${this.inviteRole}
+                @change=${(e: Event) => (this.inviteRole = (e.target as HTMLSelectElement).value as Role)}
+              >
+                <option value="tutor">${t('role_tutor')}</option>
+                <option value="admin">${t('role_admin')}</option>
+              </select>
+            </div>
+          </div>
+        </div>
+        <button type="submit" class="btn btn--primary btn--block" ?disabled=${this.busy}>${t('invite_create')}</button>
+      </form>
+      ${this.newLink
+        ? html`<div class="stack stack--tight">
+            <p>${t('invite_link')}</p>
+            ${copyLink(this.newLink)}
+          </div>`
+        : nothing}
+    </section>`;
   }
 
   render() {
     return html`
-      <div class="page stack">
-        <h1>${t('nav_admin')}</h1>
+      <div class="container page">
+        <div class="page-head"><h1>${t('nav_admin')}</h1></div>
+        <div class="admin">
+          ${this.renderInvite()}
+          <div class="admin__records">
+            <section class="stack" aria-labelledby="invites-title">
+              <h2 id="invites-title">${t('invites')}</h2>
+              ${this.invites.length === 0
+                ? html`<p class="empty">${t('no_invites')}</p>`
+                : html`<table class="data">
+                    <thead>
+                      <tr>
+                        <th scope="col">${t('email')}</th>
+                        <th scope="col">${t('status')}</th>
+                        <th scope="col"><span class="visually-hidden">${t('col_actions')}</span></th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      ${this.invites.map(
+                        (i) => html`<tr>
+                          <td>${i.email ?? t('any_email')}</td>
+                          <td data-label=${t('status')}>
+                            ${i.used
+                              ? html`<span class="chip">${t('used')}</span>`
+                              : html`<span class="measured">${t('expires', { date: formatDate(i.expires_at) })}</span>`}
+                          </td>
+                          <td class="cell-actions">
+                            ${i.used
+                              ? nothing
+                              : html`<button type="button" class="btn btn--sm btn--text" @click=${() => this.revoke(i)}>${t('revoke')}</button>`}
+                          </td>
+                        </tr>`,
+                      )}
+                    </tbody>
+                  </table>`}
+            </section>
 
-        <section class="panel">
-          <h2>${t('invite_tutor')}</h2>
-          <div class="invite-form">
-            <cds-text-input id="invite-email" type="email" label=${t('invite_email_optional')}></cds-text-input>
-            <cds-number-input id="invite-days" label=${t('invite_days')} value="7" min="1" max="60"></cds-number-input>
-            <cds-select
-              label-text=${t('invite_role')}
-              value=${this.inviteRole}
-              @cds-select-selected=${(e: CustomEvent<{ value: string }>) => (this.inviteRole = e.detail.value as Role)}
-            >
-              <cds-select-item value="tutor">${t('role_tutor')}</cds-select-item>
-              <cds-select-item value="admin">${t('role_admin')}</cds-select-item>
-            </cds-select>
-            <cds-button ?disabled=${this.busy} @click=${this.createInvite}>${t('invite_create')}</cds-button>
-          </div>
-          ${this.newLink
-            ? html`<p>${t('invite_link')}</p>
-                <cds-code-snippet type="single" feedback=${t('copied')} copy-text=${this.newLink}>${this.newLink}</cds-code-snippet>`
-            : nothing}
-        </section>
-
-        <section>
-          <h2>${t('invites')}</h2>
-          ${this.invites.length === 0
-            ? html`<p class="muted">${t('no_invites')}</p>`
-            : html`<cds-table size="md">
-                <cds-table-head>
-                  <cds-table-header-row>
-                    <cds-table-header-cell>${t('email')}</cds-table-header-cell>
-                    <cds-table-header-cell>${t('status')}</cds-table-header-cell>
-                    <cds-table-header-cell></cds-table-header-cell>
-                  </cds-table-header-row>
-                </cds-table-head>
-                <cds-table-body>
-                  ${this.invites.map(
-                    (i) => html`<cds-table-row>
-                      <cds-table-cell>${i.email ?? t('any_email')}</cds-table-cell>
-                      <cds-table-cell>${i.used ? t('used') : t('expires', { date: formatDate(i.expires_at) })}</cds-table-cell>
-                      <cds-table-cell>
-                        ${i.used
-                          ? nothing
-                          : html`<cds-button kind="ghost" size="sm" @click=${() => this.revoke(i)}>${t('revoke')}</cds-button>`}
-                      </cds-table-cell>
-                    </cds-table-row>`,
+            <section class="stack" aria-labelledby="users-title">
+              <h2 id="users-title">${t('users')}</h2>
+              ${this.resetLink
+                ? html`<div class="stack stack--tight">
+                    <p>${t('reset_link_for', { name: this.resetLink.name })}</p>
+                    ${copyLink(this.resetLink.link)}
+                  </div>`
+                : nothing}
+              <table class="data">
+                <thead>
+                  <tr>
+                    <th scope="col">${t('name')}</th>
+                    <th scope="col">${t('email')}</th>
+                    <th scope="col">${t('role')}</th>
+                    <th scope="col">${t('status')}</th>
+                    <th scope="col"><span class="visually-hidden">${t('col_actions')}</span></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${this.users.map(
+                    (u) => html`<tr>
+                      <td class="cell-name">${u.display_name}</td>
+                      <td data-label=${t('email')}>${u.email}</td>
+                      <td data-label=${t('role')}>
+                        ${u.is_main_admin ? t('main_admin') : u.role === 'admin' ? t('role_admin') : t('role_tutor')}
+                      </td>
+                      <td data-label=${t('status')}>
+                        <span class="chip ${u.is_active ? 'chip--ok' : ''}">${u.is_active ? t('active') : t('inactive')}</span>
+                      </td>
+                      <td class="cell-actions">${this.actions(u)}</td>
+                    </tr>`,
                   )}
-                </cds-table-body>
-              </cds-table>`}
-        </section>
-
-        <section>
-          <h2>${t('users')}</h2>
-          ${this.resetLink
-            ? html`<p>${t('reset_link_for', { name: this.resetLink.name })}</p>
-                <cds-code-snippet type="single" feedback=${t('copied')} copy-text=${this.resetLink.link}>${this.resetLink.link}</cds-code-snippet>`
-            : nothing}
-          <cds-table size="md">
-            <cds-table-head>
-              <cds-table-header-row>
-                <cds-table-header-cell>${t('name')}</cds-table-header-cell>
-                <cds-table-header-cell>${t('email')}</cds-table-header-cell>
-                <cds-table-header-cell>${t('role')}</cds-table-header-cell>
-                <cds-table-header-cell>${t('status')}</cds-table-header-cell>
-                <cds-table-header-cell></cds-table-header-cell>
-              </cds-table-header-row>
-            </cds-table-head>
-            <cds-table-body>
-              ${this.users.map(
-                (u) => html`<cds-table-row>
-                  <cds-table-cell>${u.display_name}</cds-table-cell>
-                  <cds-table-cell>${u.email}</cds-table-cell>
-                  <cds-table-cell>${u.is_main_admin ? t('main_admin') : u.role === 'admin' ? t('role_admin') : t('role_tutor')}</cds-table-cell>
-                  <cds-table-cell>
-                    <cds-tag size="sm" type=${u.is_active ? 'green' : 'gray'}>${u.is_active ? t('active') : t('inactive')}</cds-tag>
-                  </cds-table-cell>
-                  <cds-table-cell>${this.actions(u)}</cds-table-cell>
-                </cds-table-row>`,
-              )}
-            </cds-table-body>
-          </cds-table>
-        </section>
+                </tbody>
+              </table>
+            </section>
+          </div>
+        </div>
       </div>
     `;
   }

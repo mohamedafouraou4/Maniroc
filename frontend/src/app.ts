@@ -1,9 +1,9 @@
-import { css, html, LitElement, nothing } from 'lit';
+import { html, LitElement, nothing } from 'lit';
 import { api, ApiError, type User } from './api';
 import { t } from './i18n';
 import type { ToastVariant } from './notify';
 import { go, parseRoute, type Route } from './router';
-import { shared } from './styles';
+import { closeButton, loadingLine } from './views/ui';
 import './views/login-view';
 import './views/projects-view';
 import './views/register-view';
@@ -14,8 +14,6 @@ interface Toast {
   message: string;
   variant: ToastVariant;
 }
-
-const TOAST_KIND: Record<ToastVariant, string> = { negative: 'error', positive: 'success', info: 'info' };
 
 export class ManirocApp extends LitElement {
   static properties = {
@@ -31,36 +29,10 @@ export class ManirocApp extends LitElement {
   declare toasts: Toast[];
   private nextToast = 1;
 
-  static styles = [
-    shared,
-    css`
-      main.with-header {
-        padding-block-start: 3rem;
-      }
-      .user {
-        display: flex;
-        align-items: center;
-        padding-inline: var(--cds-spacing-05, 1rem);
-        color: var(--cds-text-secondary);
-        font-size: var(--cds-body-compact-01-font-size, 0.875rem);
-        white-space: nowrap;
-      }
-      .toasts {
-        position: fixed;
-        inset-block-start: 3.5rem;
-        inset-inline-end: var(--cds-spacing-05, 1rem);
-        display: flex;
-        flex-direction: column;
-        gap: var(--cds-spacing-03, 0.5rem);
-        z-index: 9000;
-      }
-      .center {
-        display: grid;
-        place-items: center;
-        min-height: 60vh;
-      }
-    `,
-  ];
+  /** Light DOM, so styles/app.css reaches the top bar; the editor view keeps its own shadow DOM. */
+  createRenderRoot() {
+    return this;
+  }
 
   constructor() {
     super();
@@ -166,24 +138,22 @@ export class ManirocApp extends LitElement {
     }
   }
 
+  /** Tells the stylesheet which page is showing, so the editor keeps the page defaults it was built on. */
+  updated() {
+    document.documentElement.dataset.route = this.route.name;
+  }
+
   render() {
     const editor = this.route.name === 'editor' && this.user;
     return html`
       ${editor ? nothing : this.renderHeader()}
-      <main class=${editor ? '' : 'with-header'}>
-        ${this.ready
-          ? this.renderRoute()
-          : html`<div class="center"><cds-loading description=${t('loading')}></cds-loading></div>`}
-      </main>
+      <main id="main">${this.ready ? this.renderRoute() : html`<div class="container page">${loadingLine()}</div>`}</main>
       <div class="toasts" role="status" aria-live="polite">
         ${this.toasts.map(
-          (x) => html`<cds-toast-notification
-            open
-            kind=${TOAST_KIND[x.variant]}
-            title=${x.message}
-            timeout="0"
-            @cds-notification-closed=${() => this.dismiss(x.id)}
-          ></cds-toast-notification>`,
+          (x) => html`<div class="toast toast--${x.variant}">
+            <p class="toast__text">${x.message}</p>
+            ${closeButton(() => this.dismiss(x.id))}
+          </div>`,
         )}
       </div>
     `;
@@ -192,25 +162,24 @@ export class ManirocApp extends LitElement {
   /** The editor is a full-screen workspace with its own top bar. */
   private renderHeader() {
     const r = this.route.name;
+    const link = (route: Route['name'], label: string) =>
+      html`<a class="bar__link" href=${`#/${route}`} aria-current=${r === route ? 'page' : nothing}>${label}</a>`;
     return html`
-      <cds-header aria-label=${t('app_name')}>
-        <cds-header-name href="#/projects" prefix="">${t('app_name')}</cds-header-name>
-        ${this.user
-          ? html`<cds-header-nav menu-bar-label=${t('main_nav')}>
-              <cds-header-nav-item href="#/projects" ?is-active=${r === 'projects'}>${t('nav_projects')}</cds-header-nav-item>
-              <cds-header-nav-item href="#/guide" ?is-active=${r === 'guide'}>${t('nav_guide')}</cds-header-nav-item>
-              ${this.user.role === 'admin'
-                ? html`<cds-header-nav-item href="#/admin" ?is-active=${r === 'admin'}>${t('nav_admin')}</cds-header-nav-item>`
-                : nothing}
-            </cds-header-nav>`
-          : nothing}
-        ${this.user
-          ? html`<div class="cds--header__global" style="display:flex;margin-inline-start:auto">
-              <span class="user">${this.user.display_name}</span>
-              <cds-button kind="ghost" size="lg" @click=${this.signOut} class="signout">${t('sign_out')}</cds-button>
-            </div>`
-          : nothing}
-      </cds-header>
+      <header class="bar">
+        <div class="container bar__inner">
+          <a class="bar__brand" href="#/projects">${t('app_name')}</a>
+          ${this.user
+            ? html`<nav class="bar__nav" aria-label=${t('main_nav')}>
+                  ${link('projects', t('nav_projects'))} ${link('guide', t('nav_guide'))}
+                  ${this.user.role === 'admin' ? link('admin', t('nav_admin')) : nothing}
+                </nav>
+                <div class="bar__user">
+                  <span class="bar__name">${this.user.display_name}</span>
+                  <button type="button" class="btn btn--sm btn--quiet" @click=${this.signOut}>${t('sign_out')}</button>
+                </div>`
+            : nothing}
+        </div>
+      </header>
     `;
   }
 }
