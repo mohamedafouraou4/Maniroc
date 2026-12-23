@@ -19,7 +19,7 @@ from pathlib import Path
 from ..config import Settings
 
 # System paths the render toolchain needs (Python, Cairo/Pango, fonts, TeX).
-RO_SYSTEM = ["/usr", "/etc/fonts", "/etc/texlive", "/etc/alternatives", "/etc/ld.so.cache",
+RO_SYSTEM = ["/usr", "/etc/fonts", "/etc/texlive", "/etc/texmf", "/etc/alternatives", "/etc/ld.so.cache",
              "/etc/localtime", "/var/lib/texmf", "/var/cache/fontconfig"]
 
 TEX_ENV = {

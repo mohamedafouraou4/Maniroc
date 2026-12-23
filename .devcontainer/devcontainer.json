@@ -1,0 +1,13 @@
+{
+  "name": "Maniroc",
+  "build": { "dockerfile": "Dockerfile" },
+  // Renders run under bubblewrap, which needs to create namespaces inside the container.
+  "runArgs": ["--privileged"],
+  "hostRequirements": { "cpus": 2, "memory": "8gb" },
+  // The public address is HTTPS, so cookies can be Secure.
+  "containerEnv": { "MANIROC_SECURE_COOKIES": "1" },
+  "forwardPorts": [8000],
+  "portsAttributes": { "8000": { "label": "Maniroc", "onAutoForward": "silent" } },
+  "postCreateCommand": "bash .devcontainer/setup.sh",
+  "postStartCommand": "bash .devcontainer/start.sh"
+}

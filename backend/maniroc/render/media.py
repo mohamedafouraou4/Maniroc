@@ -44,7 +44,9 @@ def mux_slide(video: str, clips: list[tuple[AudioClip, str]], total: float, out:
         parts.append(
             f"[{k}:a]atrim=start={clip.trim:.6f}:duration={clip.duration:.6f},asetpts=PTS-STARTPTS,"
             f"aformat=sample_rates={AUDIO_RATE}:channel_layouts=stereo,"
-            f"volume={clip.volume:.3f},adelay={delay_ms}:all=1[c{k}]")
+            f"volume={clip.volume:.3f},adelay={delay_ms}:all=1,"
+            # FFmpeg 6.1 loses the timestamps after adelay, which breaks the export; count them again.
+            f"asetpts=N/SR/TB[c{k}]")
         labels.append(f"[c{k}]")
     parts.append(f"{''.join(labels)}amix=inputs={len(labels)}:normalize=0:duration=longest,"
                  f"apad,atrim=duration={total_s}[aout]")

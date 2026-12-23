@@ -121,3 +121,22 @@ on the server only (`run.sh` or `create-admin`). All other admins have equal rig
   `tests/test_importer.py` imports the example file.
 - Media: `MANIROC_DATA_DIR/media/` holds the render cache, `assets/` (uploaded audio, AAC) and
   `exports/` (finished videos). Deleting a project deletes its assets and exports.
+
+## Testing online (GitHub Codespaces)
+
+`.devcontainer/` runs Maniroc on a free GitHub machine, for test sessions with tutors. It is not
+always on: it stops when idle (at most 4 hours) and after 12 hours at the latest.
+
+1. Create the machine: `gh codespace create -R mohamedafouraou4/Maniroc -b main -m basicLinux32gb --idle-timeout 240m`
+   (or on GitHub: Code > Codespaces). The first build takes several minutes.
+2. Create the main admin, once, in a terminal of the codespace:
+   `cd backend && .venv/bin/python -m maniroc.cli create-admin --name "Your name"`,
+   then start the site: `cd .. && bash .devcontainer/start.sh`. Later starts are automatic.
+3. Open the site to people without a GitHub account:
+   `gh codespace ports visibility 8000:public -c <codespace name>`. Check this after each restart.
+   The address is `https://<codespace name>-8000.app.github.dev`.
+4. Invite the tutors from the Administration page.
+
+The database, uploads and videos are in `backend/data/` inside the codespace. They survive a stop,
+but not the deletion of the codespace, which GitHub also does after a long time without use.
+The log is `backend/data/server.log`.
