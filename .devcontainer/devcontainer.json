@@ -1,6 +1,8 @@
 {
   "name": "Maniroc",
   "build": { "dockerfile": "Dockerfile" },
+  // Lets "gh codespace ssh" open a terminal on the machine.
+  "features": { "ghcr.io/devcontainers/features/sshd:1": {} },
   // Renders run under bubblewrap, which needs to create namespaces inside the container.
   "runArgs": ["--privileged"],
   "hostRequirements": { "cpus": 2, "memory": "8gb" },
