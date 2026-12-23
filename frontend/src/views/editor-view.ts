@@ -259,6 +259,9 @@ export class EditorView extends LitElement {
       border-block-end: 1px solid var(--spectrum-gray-200);
       min-height: 48px;
     }
+    .top .logo {
+      flex: none;
+    }
     .top .title {
       width: min(320px, 30vw);
     }
@@ -1640,6 +1643,7 @@ export class EditorView extends LitElement {
     const p = this.project!;
     const busy = !!job && (job.status === 'queued' || job.status === 'running');
     return html`<header class="top">
+      <img class="logo" src="/favicon.svg" width="28" height="28" alt="" />
       <sp-action-button quiet href="#/projects" label=${t('back')}>
         <sp-icon-chevron-left slot="icon"></sp-icon-chevron-left>
         <sp-tooltip self-managed placement="bottom">${t('back')}</sp-tooltip>

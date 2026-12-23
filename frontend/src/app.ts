@@ -167,7 +167,7 @@ export class ManirocApp extends LitElement {
     return html`
       <header class="bar">
         <div class="container bar__inner">
-          <a class="bar__brand" href="#/projects">${t('app_name')}</a>
+          <a class="bar__brand" href="#/projects"><img src="/logo.svg" width="131" height="40" alt=${t('logo_alt')} /></a>
           ${this.user
             ? html`<nav class="bar__nav" aria-label=${t('main_nav')}>
                   ${link('projects', t('nav_projects'))} ${link('guide', t('nav_guide'))}

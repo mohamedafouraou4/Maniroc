@@ -1,6 +1,6 @@
 // Interface strings. The interface is in French only.
 export const fr = {
-  app_name: 'Maniroc',
+  logo_alt: 'Math Maroc',
   nav_projects: 'Projets',
   nav_guide: 'Guide LaTeX',
   nav_admin: 'Administration',
