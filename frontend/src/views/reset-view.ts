@@ -1,8 +1,8 @@
-import { html } from 'lit';
+import { html, nothing } from 'lit';
 import { api } from '../api';
 import { t } from '../i18n';
 import { errorMessage } from '../notify';
-import { LightElement, loadingLine, passwordField } from './ui';
+import { authPage, LightElement, loadingLine, passwordField } from './ui';
 
 /** Page opened from a password reset link that an admin sent. */
 export class ResetView extends LightElement {
@@ -71,33 +71,23 @@ export class ResetView extends LightElement {
   }
 
   render() {
-    if (this.state === 'loading') return html`<div class="container auth">${loadingLine()}</div>`;
-    if (this.state === 'invalid') {
-      return html`<div class="container auth">
-        <div class="auth__head">
-          <h1>${t('reset_title')}</h1>
-          <p class="form-error" role="alert">${t('reset_invalid')}</p>
-        </div>
-      </div>`;
-    }
-    return html`
-      <div class="container auth">
-        <div class="auth__head">
-          <h1>${t('reset_title')}</h1>
-          <p class="lead">${t('reset_intro', { email: this.email })}</p>
-        </div>
-        <form class="auth__form" novalidate @submit=${this.submit}>
-          <!-- Lets password managers store the new password under the right account. -->
-          <input type="email" autocomplete="username" .value=${this.email} hidden readonly />
-          ${passwordField({ id: 'password', autocomplete: 'new-password', label: t('new_password'), helper: t('password_hint') })}
-          ${passwordField({ id: 'confirm', autocomplete: 'new-password', label: t('confirm_password') })}
-          <p class="form-error" role="alert">${this.error}</p>
-          <button type="submit" class="btn btn--primary btn--block" ?disabled=${this.busy} aria-busy=${this.busy ? 'true' : 'false'}>
-            ${t('save_password')}
-          </button>
-        </form>
-      </div>
-    `;
+    const title = t('reset_title');
+    if (this.state === 'loading') return authPage(title, nothing, loadingLine());
+    if (this.state === 'invalid') return authPage(title, nothing, html`<p class="form-error" role="alert">${t('reset_invalid')}</p>`);
+    return authPage(
+      title,
+      html`<p>${t('reset_intro', { email: this.email })}</p>`,
+      html`<form class="auth__form" novalidate @submit=${this.submit}>
+        <!-- Lets password managers store the new password under the right account. -->
+        <input type="email" autocomplete="username" .value=${this.email} hidden readonly />
+        ${passwordField({ id: 'password', autocomplete: 'new-password', label: t('new_password'), helper: t('password_hint') })}
+        ${passwordField({ id: 'confirm', autocomplete: 'new-password', label: t('confirm_password') })}
+        <p class="form-error" role="alert">${this.error}</p>
+        <button type="submit" class="btn btn--primary btn--block" ?disabled=${this.busy} aria-busy=${this.busy ? 'true' : 'false'}>
+          ${t('save_password')}
+        </button>
+      </form>`,
+    );
   }
 }
 

@@ -1,5 +1,6 @@
 import { html, LitElement, nothing } from 'lit';
 import { t } from '../i18n';
+import './dot-field';
 
 /**
  * Pages outside the editor render into the light DOM, so one stylesheet
@@ -150,6 +151,23 @@ export function copyLink(text: string) {
 /** A small spinner beside its label; it keeps turning under reduced motion, like any loader. */
 export function loadingLine() {
   return html`<p class="loading" role="status"><span class="spinner keep-motion" aria-hidden="true"></span>${t('loading')}</p>`;
+}
+
+/** Sign in, register, reset: what Maniroc does beside a field of dots, and the form on the other side. */
+export function authPage(title: string, intro: unknown, body: unknown) {
+  return html`<div class="auth">
+    <div class="auth__stage">
+      <dot-field class="auth__dots" picture="/two-moons.webp" shapes="integral pi sigma bell"></dot-field>
+      <p class="auth__pitch">${t('sign_in_intro')}</p>
+    </div>
+    <div class="auth__side">
+      <div class="auth__head">
+        <h1>${title}</h1>
+        ${intro}
+      </div>
+      ${body}
+    </div>
+  </div>`;
 }
 
 /** The close control in a dialog's head. */

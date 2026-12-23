@@ -5,18 +5,21 @@
   --text-display-s: 1.44rem; --text-display: 1.728rem; --text-section: 1.2rem; --text-title: 1rem; --text-lead: 1rem;
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1); --ease-in: cubic-bezier(0.7, 0, 0.84, 0); --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
   --dur-micro: 120ms; --dur-short: 220ms; --dur-long: 420ms;
-  --color-error: oklch(72% 0.15 27); --color-success: oklch(76% 0.13 150);
+  --color-error: oklch(73% 0.16 34); --color-success: oklch(76% 0.13 150);
   --container: 1440px; --gutter: 64px; --gap-columns: 32px; --section-gap-s: 120px; --section-gap: 144px; --section-gap-l: 176px;
   --z-base: 1; --z-raised: 10; --z-dropdown: 100; --z-sticky: 200; --z-sticky-nav: 300; --z-modal: 400; --z-toast: 500; --z-tooltip: 600;
-  --color-paper: oklch(17% 0.008 250); --color-paper-2: oklch(21% 0.009 250); --color-paper-3: oklch(13.5% 0.007 250);
-  --color-ink: oklch(95% 0.005 250); --color-ink-2: oklch(83% 0.008 250); --color-muted: oklch(71% 0.01 250);
-  --color-rule: oklch(31% 0.01 250); --color-rule-2: oklch(42% 0.012 250);
-  --color-accent: oklch(82% 0.15 80); --color-accent-ink: oklch(18% 0.04 75); --color-accent-soft: oklch(29% 0.05 80); --color-focus: oklch(82% 0.15 80);
+  --color-paper: oklch(12% 0.006 20); --color-paper-2: oklch(18% 0.01 20); --color-paper-3: oklch(8% 0.004 20);
+  --color-ink: oklch(95% 0.005 40); --color-ink-2: oklch(83% 0.008 40); --color-muted: oklch(71% 0.012 30);
+  --color-rule: oklch(30% 0.018 20); --color-rule-2: oklch(42% 0.022 20);
+  --color-accent: oklch(49% 0.195 20); --color-accent-ink: oklch(98% 0.005 20); --color-accent-soft: oklch(24% 0.075 20);
+  /* On black: the accent for lines, marks and the pointer's dot, and a lighter one for text. */
+  --color-accent-line: oklch(60% 0.225 20);
+  --color-accent-bright: oklch(71% 0.185 18); --color-focus: var(--color-ink);
   --color-cool: oklch(77% 0.12 245); --color-cool-soft: oklch(29% 0.05 245);
-  --color-ok: oklch(76% 0.15 150); --color-ok-soft: oklch(24.5% 0.03 150); --color-bad: oklch(70% 0.17 25); --color-bad-soft: oklch(24.5% 0.035 25);
+  --color-ok: oklch(76% 0.15 150); --color-ok-soft: oklch(24.5% 0.03 150); --color-bad: oklch(73% 0.16 34); --color-bad-soft: oklch(23% 0.04 40);
   --font-display: "Host Grotesk", ui-sans-serif, system-ui, sans-serif; --font-body: var(--font-display);
   --font-outlier: "Atkinson Hyperlegible Mono", ui-monospace, monospace;
-  --radius-card: 10px; --radius-pill: 6px; --rule-hair: 1px;
-  --shadow-card: none;
+  --radius-card: 0; --radius-pill: 0; --rule-hair: 1px;
+  --shadow-card: 6px 6px 0 var(--color-rule-2); --shadow-btn: 3px 3px 0 var(--color-rule);
   --tracking-display: -0.03em; --display-weight: 500;
 }

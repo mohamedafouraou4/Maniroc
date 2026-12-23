@@ -237,9 +237,9 @@ export class ProjectsView extends LightElement {
       ${showOwner ? html`<td class="person" data-label=${t('col_owner')}>${p.is_owner ? '' : p.owner_name}</td>` : nothing}
       <td data-label=${t('col_updated')}><time class="measured" datetime=${p.updated_at}>${formatDate(p.updated_at)}</time></td>
       <td class="projects__actions">
-        <a class="btn btn--sm" href=${`#/projects/${p.id}`}>${t('open')}</a>
+        <a class="btn btn--sm projects__open" href=${`#/projects/${p.id}`}>${t('open')}</a>
         ${p.is_owner
-          ? html`<button type="button" class="btn btn--sm btn--text btn--destructive" @click=${() => this.open('delete', p)}>${t('delete')}</button>`
+          ? html`<button type="button" class="btn btn--sm btn--text projects__delete" @click=${() => this.open('delete', p)}>${t('delete')}</button>`
           : nothing}
       </td>
     </tr>`;
@@ -270,7 +270,14 @@ export class ProjectsView extends LightElement {
     }
     if (this.loadError) return html`<p class="form-error empty" role="alert">${this.loadError}</p>`;
     if (this.items.length === 0) {
-      return html`<p class="empty">${this.tab === 'mine' ? t('no_projects') : t('no_team_projects')}</p>`;
+      if (this.tab === 'team') return html`<p class="empty">${t('no_team_projects')}</p>`;
+      // An empty 16:9 frame with a play sign in dots: the first video, one click away.
+      return html`<div class="first-project">
+        <button type="button" class="first-project__frame" aria-label=${t('new_project')} @click=${() => this.open('new')}>
+          <dot-field shapes="play"></dot-field>
+        </button>
+        <p>${t('no_projects')}</p>
+      </div>`;
     }
     return html`<table class="data projects">
       ${head}

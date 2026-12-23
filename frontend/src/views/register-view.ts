@@ -1,8 +1,8 @@
-import { html } from 'lit';
+import { html, nothing } from 'lit';
 import { api } from '../api';
 import { t } from '../i18n';
 import { errorMessage } from '../notify';
-import { LightElement, loadingLine, passwordField, textField } from './ui';
+import { authPage, LightElement, loadingLine, passwordField, textField } from './ui';
 
 export class RegisterView extends LightElement {
   static properties = {
@@ -71,39 +71,29 @@ export class RegisterView extends LightElement {
   }
 
   render() {
-    if (this.state === 'loading') return html`<div class="container auth">${loadingLine()}</div>`;
-    if (this.state === 'invalid') {
-      return html`<div class="container auth">
-        <div class="auth__head">
-          <h1>${t('register_title')}</h1>
-          <p class="form-error" role="alert">${t('invite_invalid')}</p>
-        </div>
-      </div>`;
-    }
-    return html`
-      <div class="container auth">
-        <div class="auth__head">
-          <h1>${t('register_title')}</h1>
-          <p class="lead">${t('register_intro')}</p>
-        </div>
-        <form class="auth__form" novalidate @submit=${this.submit}>
-          ${textField({ id: 'name', autocomplete: 'name', label: t('display_name') })}
-          ${textField({
-            id: 'email',
-            type: 'email',
-            autocomplete: 'username',
-            label: t('email'),
-            value: this.fixedEmail ?? '',
-            readonly: this.fixedEmail !== null,
-          })}
-          ${passwordField({ id: 'password', autocomplete: 'new-password', label: t('password'), helper: t('password_hint') })}
-          <p class="form-error" role="alert">${this.error}</p>
-          <button type="submit" class="btn btn--primary btn--block" ?disabled=${this.busy} aria-busy=${this.busy ? 'true' : 'false'}>
-            ${t('create_account')}
-          </button>
-        </form>
-      </div>
-    `;
+    const title = t('register_title');
+    if (this.state === 'loading') return authPage(title, nothing, loadingLine());
+    if (this.state === 'invalid') return authPage(title, nothing, html`<p class="form-error" role="alert">${t('invite_invalid')}</p>`);
+    return authPage(
+      title,
+      html`<p>${t('register_intro')}</p>`,
+      html`<form class="auth__form" novalidate @submit=${this.submit}>
+        ${textField({ id: 'name', autocomplete: 'name', label: t('display_name') })}
+        ${textField({
+          id: 'email',
+          type: 'email',
+          autocomplete: 'username',
+          label: t('email'),
+          value: this.fixedEmail ?? '',
+          readonly: this.fixedEmail !== null,
+        })}
+        ${passwordField({ id: 'password', autocomplete: 'new-password', label: t('password'), helper: t('password_hint') })}
+        <p class="form-error" role="alert">${this.error}</p>
+        <button type="submit" class="btn btn--primary btn--block" ?disabled=${this.busy} aria-busy=${this.busy ? 'true' : 'false'}>
+          ${t('create_account')}
+        </button>
+      </form>`,
+    );
   }
 }
 
