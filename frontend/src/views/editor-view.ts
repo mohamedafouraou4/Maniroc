@@ -182,7 +182,8 @@ export class EditorView extends LitElement {
   declare view: View;
   declare saveState: SaveState;
   /** Keyed by `${slideId}:${objectId}` (object ids are only unique within a slide). */
-  declare latexErrors: Record<string, LatexError[]>;
+  /** Result of the last check per `slide:object`, valid only for the source it checked (undo brings back another). */
+  declare latexErrors: Record<string, { source: string; errors: LatexError[] }>;
   /** Latest render job per slide id. */
   declare jobs: Record<string, RenderJob>;
   declare renderedFrom: Record<string, string>;
@@ -200,6 +201,8 @@ export class EditorView extends LitElement {
   declare menu: { x: number; y: number; items: MenuItems } | null;
   /** Where the last click was: copy, paste and Delete act on slides or on the canvas accordingly. */
   private focusArea: 'slides' | 'stage' = 'stage';
+  /** Listens in the capture phase: objects and timeline effects stop their own pointerdown from bubbling. */
+  private focusStage = { handleEvent: () => void (this.focusArea = 'stage'), capture: true };
 
   private history = new History<ProjectDocument>();
   private saveTimer?: number;
@@ -623,7 +626,10 @@ export class EditorView extends LitElement {
 
   // ---- editing --------------------------------------------------------------
 
-  /** Change the document through a draft copy; edits with the same key merge into one undo step. */
+  /**
+   * Change the document through a draft copy; edits with the same key merge into one undo step.
+   * When nothing changed in the end: no undo step, no save, and the undo message stays.
+   */
   private mutate(key: string, fn: (doc: ProjectDocument, slide: Slide) => void) {
     if (!this.doc || !this.canEdit || this.saveState === 'stale') return;
     const prev = this.doc;
@@ -631,20 +637,27 @@ export class EditorView extends LitElement {
     const slide = next.slides[this.slideIndex];
     fn(next, slide);
     for (const s of next.slides) fitDuration(s);
+    if (JSON.stringify(next) === JSON.stringify(prev)) return;
     this.history.record(prev, key);
     this.dropUndoToasts();
     this.doc = next;
     this.scheduleSave();
   }
 
+  /** A recording belongs to the slide shown: the slide list and the history stay put until it ends. */
+  private lockedByRecording(): boolean {
+    if (this.recording) toast(t('recording_locked'), 'info');
+    return this.recording;
+  }
+
   private undo() {
-    if (!this.doc || !this.canEdit) return;
+    if (!this.doc || !this.canEdit || this.lockedByRecording()) return;
     const prev = this.history.undo(this.doc);
     if (prev) this.restore(prev);
   }
 
   private redo() {
-    if (!this.doc || !this.canEdit) return;
+    if (!this.doc || !this.canEdit || this.lockedByRecording()) return;
     const next = this.history.redo(this.doc);
     if (next) this.restore(next);
   }
@@ -659,7 +672,7 @@ export class EditorView extends LitElement {
     const same = doc.slides.findIndex((s) => s.id === current);
     this.slideIndex = same >= 0 ? same : Math.min(this.slideIndex, doc.slides.length - 1);
     this.selectedSlides = [doc.slides[this.slideIndex].id];
-    if (back.length && !this.recording) {
+    if (back.length) {
       this.selectSlide(doc.slides.findIndex((s) => s.id === back[0]));
       this.selectedSlides = back;
       this.revealSlide();
@@ -688,6 +701,7 @@ export class EditorView extends LitElement {
 
   /** Click in the slide list: alone, with Ctrl (add/remove one) or with Shift (a range). */
   private clickSlide(e: MouseEvent, i: number) {
+    if (this.recording) return; // the recording belongs to the slide shown
     const slides = this.doc!.slides;
     const id = slides[i].id;
     if (e.shiftKey) {
@@ -720,7 +734,7 @@ export class EditorView extends LitElement {
   }
 
   private addSlide() {
-    if (!this.doc || this.doc.slides.length >= MAX_SLIDES) return;
+    if (!this.doc || this.doc.slides.length >= MAX_SLIDES || this.lockedByRecording()) return;
     const at = this.slideIndex + 1;
     this.mutate('add-slide', (d) => d.slides.splice(at, 0, newSlide()));
     this.selectSlide(at);
@@ -733,7 +747,7 @@ export class EditorView extends LitElement {
 
   /** Put copies of slides after the last selected one and select them. */
   private insertSlides(source: Slide[], key: string) {
-    if (!this.doc || !this.canEdit || !source.length) return;
+    if (!this.doc || !this.canEdit || !source.length || this.lockedByRecording()) return;
     if (this.doc.slides.length + source.length > MAX_SLIDES) {
       toast(t('too_many_slides', { max: MAX_SLIDES }), 'negative');
       return;
@@ -751,7 +765,7 @@ export class EditorView extends LitElement {
   private moveSlide(by: -1 | 1) {
     const from = this.slideIndex;
     const to = from + by;
-    if (!this.doc || to < 0 || to >= this.doc.slides.length) return;
+    if (!this.doc || to < 0 || to >= this.doc.slides.length || this.lockedByRecording()) return;
     this.mutate('move-slide', (d) => {
       const [s] = d.slides.splice(from, 1);
       d.slides.splice(to, 0, s);
@@ -761,7 +775,7 @@ export class EditorView extends LitElement {
 
   /** Delete the selected slides (a project keeps at least one). */
   private deleteSlide() {
-    if (!this.doc) return;
+    if (!this.doc || this.lockedByRecording()) return;
     const gone = new Set(this.chosenSlides().map((s) => s.id));
     if (gone.size >= this.doc.slides.length) {
       toast(t('keep_one_slide'), 'negative');
@@ -797,7 +811,10 @@ export class EditorView extends LitElement {
       id = obj.id;
       s.timeline.push(newItem(s, obj.id, entranceFor(kind), time));
     });
-    if (id) this.selection = { kind: 'object', id };
+    if (id) {
+      this.focusArea = 'stage';
+      this.selection = { kind: 'object', id };
+    }
     return id;
   }
 
@@ -846,7 +863,10 @@ export class EditorView extends LitElement {
       if (item.params.into) setTransformInto(s, item, item.params.into);
       id = item.id;
     });
-    if (id) this.selection = { kind: 'item', id };
+    if (id) {
+      this.focusArea = 'stage';
+      this.selection = { kind: 'item', id };
+    }
   }
 
   /** Delete objects of the slide, in one undo step. */
@@ -977,7 +997,7 @@ export class EditorView extends LitElement {
         return;
       }
       added = pasteObjects(s, clip, aspect, limits);
-      if (added && at) {
+      if (added?.length && at) {
         // Move the pasted group so its first object sits at the clicked point (or as near as the group fits).
         const pasted = s.objects.filter((o) => added!.includes(o.id));
         const [x0, y0] = pasted[0].position;
@@ -1182,6 +1202,11 @@ export class EditorView extends LitElement {
       toast(t('mic_denied'), 'negative');
       return;
     }
+    // The browser may have asked for permission for a while: the slide or the page can have changed.
+    if (!this.isConnected || this.recording || this.slide?.id !== slide.id) {
+      stream.getTracks().forEach((track) => track.stop());
+      return;
+    }
     const at = this.time >= this.length - 1e-3 ? 0 : this.time;
     const slideId = slide.id;
     const slideNo = this.slideIndex + 1;
@@ -1312,9 +1337,10 @@ export class EditorView extends LitElement {
         try {
           const { errors } = await api.checkLatex(value, kind);
           if (current() !== value) return; // a newer edit superseded this check
-          this.latexErrors = { ...this.latexErrors, [key]: errors };
+          this.latexErrors = { ...this.latexErrors, [key]: { source: value, errors } };
           if (errors.length === 0 && this.saveState === 'invalid') this.scheduleSave();
         } catch {
+          if (current() !== value) return;
           // Could not check here: let the server validate on save.
           const { [key]: _dropped, ...rest } = this.latexErrors;
           this.latexErrors = rest;
@@ -1326,8 +1352,8 @@ export class EditorView extends LitElement {
   private slideLatexErrors(slide: Slide): Record<string, LatexError[]> {
     const out: Record<string, LatexError[]> = {};
     for (const o of slide.objects) {
-      const errs = this.latexErrors[`${slide.id}:${o.id}`];
-      if (errs?.length) out[o.id] = errs;
+      const check = this.latexErrors[`${slide.id}:${o.id}`];
+      if (check?.errors.length && check.source === objectSource(o)) out[o.id] = check.errors;
     }
     return out;
   }
@@ -1771,7 +1797,7 @@ export class EditorView extends LitElement {
         .videoTime=${this.time}
         .playing=${this.playing}
         .invalid=${Object.keys(this.slideLatexErrors(slide))}
-        @pointerdown=${() => (this.focusArea = 'stage')}
+        @pointerdown=${this.focusStage}
         @select-object=${(e: CustomEvent<string>) => (this.selection = e.detail ? { kind: 'object', id: e.detail } : null)}
         @toggle-object=${(e: CustomEvent<{ id: string }>) => this.toggleObject(e.detail.id)}
         @resize-object=${(e: CustomEvent<{ id: string; scale?: number; width?: number }>) =>
@@ -1927,7 +1953,7 @@ export class EditorView extends LitElement {
 
   private renderInspector(slide: Slide) {
     return html`      <editor-inspector
-        @pointerdown=${() => (this.focusArea = 'stage')}
+        @pointerdown=${this.focusStage}
         class="inspector"
         .doc=${this.doc}
         .slide=${slide}
@@ -1970,7 +1996,7 @@ export class EditorView extends LitElement {
       ${this.recording ? this.renderRecorder(slide) : this.renderInspector(slide)}
       ${this.renderTools(slide)}
       <editor-timeline
-        @pointerdown=${() => (this.focusArea = 'stage')}
+        @pointerdown=${this.focusStage}
         .slide=${slide}
         .time=${this.time}
         .selection=${this.selection}

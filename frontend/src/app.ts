@@ -1,7 +1,7 @@
 import { html, LitElement, nothing } from 'lit';
 import { api, ApiError, type User } from './api';
 import { t } from './i18n';
-import type { ToastVariant } from './notify';
+import { toast, type ToastVariant } from './notify';
 import { go, parseRoute, type Route } from './router';
 import { closeButton, loadingLine } from './views/ui';
 import './views/login-view';
@@ -21,12 +21,15 @@ export class ManirocApp extends LitElement {
     route: { state: true },
     ready: { state: true },
     toasts: { state: true },
+    pageFailed: { state: true },
   };
 
   declare user: User | null;
   declare route: Route;
   declare ready: boolean;
   declare toasts: Toast[];
+  /** The code of the page asked for could not be downloaded. */
+  declare pageFailed: boolean;
   private nextToast = 1;
 
   /** Light DOM, so styles/app.css reaches the top bar; the editor view keeps its own shadow DOM. */
@@ -40,6 +43,7 @@ export class ManirocApp extends LitElement {
     this.route = parseRoute();
     this.ready = false;
     this.toasts = [];
+    this.pageFailed = false;
   }
 
   connectedCallback(): void {
@@ -65,18 +69,24 @@ export class ManirocApp extends LitElement {
 
   /** Heavier pages load on first visit: the editor (Spectrum, KaTeX), the guide, the admin tables. */
   private loadRouteCode() {
+    this.pageFailed = false;
     const lazy: Partial<Record<Route['name'], () => Promise<unknown>>> = {
       editor: () => import('./views/editor-view'),
       guide: () => import('./views/guide-view'),
       admin: () => import('./views/admin-view'),
     };
-    const load = lazy[this.route.name];
-    if (load && !customElements.get(`${this.route.name}-view`)) load().catch((e) => console.error(e));
+    const name = this.route.name;
+    const load = lazy[name];
+    if (!load || customElements.get(`${name}-view`)) return;
+    load().catch((e) => {
+      console.error(e);
+      if (this.route.name === name) this.pageFailed = true;
+    });
   }
 
   /** The editor shows its own (Spectrum) toasts; every other page uses Carbon ones. */
   private onToast = (e: CustomEvent<{ message: string; variant: ToastVariant }>) => {
-    if (this.route.name === 'editor') return;
+    if (this.route.name === 'editor' && !this.pageFailed) return;
     const toast = { id: this.nextToast++, ...e.detail };
     this.toasts = [...this.toasts, toast];
     setTimeout(() => this.dismiss(toast.id), 6000);
@@ -113,13 +123,27 @@ export class ManirocApp extends LitElement {
   }
 
   private async signOut() {
-    await api.logout().catch(() => undefined);
+    try {
+      await api.logout();
+    } catch (e) {
+      // 401: the session had already ended. Anything else may have left it open, so say so.
+      if (!(e instanceof ApiError && e.status === 401)) {
+        toast(t('sign_out_failed'), 'negative');
+        return;
+      }
+    }
     this.user = null;
     go('login');
   }
 
   private renderRoute() {
     const r = this.route;
+    if (this.pageFailed && this.user) {
+      return html`<div class="container page">
+        <p class="form-error" role="alert">${t('page_failed')}</p>
+        <p><button type="button" class="btn" @click=${() => location.reload()}>${t('page_reload')}</button></p>
+      </div>`;
+    }
     switch (r.name) {
       case 'login':
         return html`<login-view></login-view>`;
@@ -140,11 +164,11 @@ export class ManirocApp extends LitElement {
 
   /** Tells the stylesheet which page is showing, so the editor keeps the page defaults it was built on. */
   updated() {
-    document.documentElement.dataset.route = this.route.name;
+    document.documentElement.dataset.route = this.pageFailed ? 'failed' : this.route.name;
   }
 
   render() {
-    const editor = this.route.name === 'editor' && this.user;
+    const editor = this.route.name === 'editor' && this.user && !this.pageFailed;
     return html`
       ${editor ? nothing : this.renderHeader()}
       <main id="main">${this.ready ? this.renderRoute() : html`<div class="container page">${loadingLine()}</div>`}</main>

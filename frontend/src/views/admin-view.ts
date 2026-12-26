@@ -17,16 +17,18 @@ export class AdminView extends LightElement {
   declare user: User;
   declare invites: Invite[];
   declare users: AdminUser[];
-  declare newLink: string;
+  declare newLink: { id: number; link: string } | null;
   declare inviteRole: Role;
-  declare resetLink: { name: string; link: string } | null;
+  declare resetLink: { id: number; name: string; link: string } | null;
   declare busy: boolean;
+  /** The latest reset link asked for; a new object replaces it, so older answers are ignored. */
+  private resetRequest: { user: number } | null = null;
 
   constructor() {
     super();
     this.invites = [];
     this.users = [];
-    this.newLink = '';
+    this.newLink = null;
     this.inviteRole = 'tutor';
     this.resetLink = null;
     this.busy = false;
@@ -40,6 +42,8 @@ export class AdminView extends LightElement {
   private async load() {
     try {
       [this.invites, this.users] = await Promise.all([api.invites(), api.users()]);
+      // The link shown may have been used, or revoked elsewhere, since it was made.
+      if (this.newLink && !this.invites.some((i) => i.id === this.newLink!.id && !i.used)) this.newLink = null;
     } catch (e) {
       toast(errorMessage(e), 'negative');
     }
@@ -50,9 +54,10 @@ export class AdminView extends LightElement {
     const email = (root.querySelector('#invite-email') as HTMLInputElement).value.trim();
     const days = Math.min(60, Math.max(1, Number((root.querySelector('#invite-days') as HTMLInputElement).value) || 7));
     this.busy = true;
+    this.newLink = null; // never leave an older link to be copied by mistake
     try {
       const inv = await api.createInvite({ email: email || undefined, days, role: this.inviteRole });
-      this.newLink = `${location.origin}/#/register/${inv.token}`;
+      this.newLink = { id: inv.id, link: `${location.origin}/#/register/${inv.token}` };
       await this.load();
     } catch (e) {
       toast(errorMessage(e), 'negative');
@@ -62,13 +67,22 @@ export class AdminView extends LightElement {
   }
 
   private async revoke(inv: Invite) {
-    await api.revokeInvite(inv.id).catch((e) => toast(errorMessage(e), 'negative'));
+    try {
+      await api.revokeInvite(inv.id);
+      if (this.newLink?.id === inv.id) this.newLink = null;
+    } catch (e) {
+      toast(errorMessage(e), 'negative');
+    }
     await this.load();
   }
 
   private async changeUser(u: AdminUser, patch: { is_active?: boolean; role?: Role }) {
     try {
       await api.updateUser(u.id, patch);
+      if (patch.is_active === false) {
+        if (this.resetLink?.id === u.id) this.resetLink = null;
+        if (this.resetRequest?.user === u.id) this.resetRequest = null;
+      }
       await this.load();
     } catch (e) {
       toast(errorMessage(e), 'negative');
@@ -76,9 +90,13 @@ export class AdminView extends LightElement {
   }
 
   private async makeResetLink(u: AdminUser) {
+    const request = { user: u.id };
+    this.resetRequest = request;
+    this.resetLink = null;
     try {
       const { token } = await api.createResetLink(u.id);
-      this.resetLink = { name: u.display_name, link: `${location.origin}/#/reset/${token}` };
+      if (request !== this.resetRequest) return; // another account was chosen, or this one was deactivated
+      this.resetLink = { id: u.id, name: u.display_name, link: `${location.origin}/#/reset/${token}` };
     } catch (e) {
       toast(errorMessage(e), 'negative');
     }
@@ -138,7 +156,7 @@ export class AdminView extends LightElement {
       ${this.newLink
         ? html`<div class="stack stack--tight">
             <p>${t('invite_link')}</p>
-            ${copyLink(this.newLink)}
+            ${copyLink(this.newLink.link)}
           </div>`
         : nothing}
     </section>`;

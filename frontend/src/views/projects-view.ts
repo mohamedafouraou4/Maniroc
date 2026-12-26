@@ -53,6 +53,9 @@ export class ProjectsView extends LightElement {
   declare formError: string;
   declare loadError: string;
   private texSource = '';
+  /** Latest list request and latest file pick: older answers are ignored. */
+  private listRequest = 0;
+  private filePick = 0;
 
   constructor() {
     super();
@@ -104,17 +107,20 @@ export class ProjectsView extends LightElement {
   }
 
   private async load() {
+    const request = ++this.listRequest;
     this.loading = true;
     this.loadError = '';
     try {
-      this.items = await api.projects(this.tab);
+      const items = await api.projects(this.tab);
+      if (request !== this.listRequest) return;
+      this.items = items;
     } catch (e) {
+      if (request !== this.listRequest) return;
       this.items = [];
       this.loadError = errorMessage(e);
       toast(this.loadError, 'negative');
-    } finally {
-      this.loading = false;
     }
+    this.loading = false;
   }
 
   private selectTab(tab: 'mine' | 'team') {
@@ -129,11 +135,14 @@ export class ProjectsView extends LightElement {
     this.issues = [];
     this.formError = '';
     if (dialog === 'import') {
+      this.filePick++;
       this.texSource = '';
       this.texName = '';
       this.importAspect = '';
       const area = this.$('#tex-paste');
       if (area) area.value = '';
+      const title = this.$('#import-title');
+      if (title) title.value = '';
     }
     if (dialog === 'new') {
       const field = this.$('#new-title');
@@ -169,14 +178,24 @@ export class ProjectsView extends LightElement {
     const file = input.files?.[0];
     input.value = '';
     if (!file) return;
+    // The file chosen before must not be imported in place of one that is refused.
+    const pick = ++this.filePick;
+    this.texSource = '';
+    this.texName = '';
+    this.issues = [];
     if (file.size > MAX_TEX_BYTES) {
       this.formError = t('err_file_too_large');
       return;
     }
-    this.texSource = await file.text();
-    this.texName = file.name;
     this.formError = '';
-    this.issues = [];
+    try {
+      const source = await file.text();
+      if (pick !== this.filePick) return;
+      this.texSource = source;
+      this.texName = file.name;
+    } catch {
+      if (pick === this.filePick) this.formError = t('err_file_unreadable');
+    }
   }
 
   private async importTex() {
