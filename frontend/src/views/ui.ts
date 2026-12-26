@@ -202,8 +202,8 @@ export function copyLink(text: string) {
 }
 
 /** A small spinner beside its label; it keeps turning under reduced motion, like any loader. */
-export function loadingLine() {
-  return html`<p class="loading" role="status"><span class="spinner keep-motion" aria-hidden="true"></span>${t('loading')}</p>`;
+export function loadingLine(label = t('loading')) {
+  return html`<p class="loading" role="status"><span class="spinner keep-motion" aria-hidden="true"></span>${label}</p>`;
 }
 
 /** Sign in, register, reset: what Maniroc does beside a field of dots, and the form on the other side. */

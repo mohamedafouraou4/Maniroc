@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, Request
@@ -9,10 +11,13 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import __version__
-from .api import admin, assets, auth, latex, projects, renders
+from .api import admin, assets, auth, convert, latex, projects, renders
 from .config import get_settings
+from .convert import drop_old_records, tidy_records
 from .db import init_db
 from .deps import csrf_guard
+
+CLEAN_UP_S = 6 * 3600
 
 CSP = "; ".join([
     "default-src 'self'",
@@ -30,10 +35,23 @@ CSP = "; ".join([
 ])
 
 
+async def _clean_up_regularly():
+    """Old conversion records go even when nobody converts anything."""
+    while True:
+        await asyncio.sleep(CLEAN_UP_S)
+        try:
+            await asyncio.to_thread(drop_old_records)
+        except Exception:
+            logging.getLogger("maniroc").exception("clean-up failed")
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     init_db()
+    tidy_records()
+    task = asyncio.create_task(_clean_up_regularly())
     yield
+    task.cancel()
 
 
 def create_app() -> FastAPI:
@@ -55,7 +73,8 @@ def create_app() -> FastAPI:
             h.setdefault("Cache-Control", "no-store")
         return response
 
-    for r in (auth.router, admin.router, projects.router, renders.router, assets.router, latex.router):
+    for r in (auth.router, admin.router, projects.router, renders.router, assets.router, latex.router,
+              convert.router):
         app.include_router(r)
 
     @app.get("/api/health")

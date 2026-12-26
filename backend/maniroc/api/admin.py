@@ -2,18 +2,19 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from ..config import get_settings
+from ..convert import KEEP_RECORDS_DAYS
 from ..db import get_db
 from ..deps import require_admin
-from ..models import AuthSession, Invite, PasswordReset, User, utcnow
+from ..models import AuthSession, ConversionRecord, Invite, PasswordReset, User, utcnow
 from ..security import new_token, token_hash
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
@@ -50,6 +51,24 @@ class AdminUserOut(BaseModel):
 class ResetLinkOut(BaseModel):
     token: str
     expires_at: datetime
+
+
+class ConversionOut(BaseModel):
+    id: str
+    user_name: str
+    user_email: str
+    file_name: str
+    instructions: str
+    status: str
+    error: str | None
+    models: list[str]
+    tokens: int
+    created_at: datetime
+
+
+class ConversionsOut(BaseModel):
+    items: list[ConversionOut]
+    more: bool
 
 
 class UserPatch(BaseModel):
@@ -121,6 +140,22 @@ def update_user(user_id: int, body: UserPatch, admin: User = Depends(require_adm
         user.role = body.role
     db.commit()
     return _user_out(user)
+
+
+@router.get("/conversions", response_model=ConversionsOut)
+def list_conversions(limit: Annotated[int, Query(ge=1, le=10**6)] = 50, _: User = Depends(require_admin),
+                     db: Session = Depends(get_db)):
+    """The latest PDF conversions, newest first."""
+    rows = db.execute(
+        select(ConversionRecord, User).join(User, User.id == ConversionRecord.user_id)
+        .where(ConversionRecord.created_at >= utcnow() - timedelta(days=KEEP_RECORDS_DAYS))
+        .order_by(ConversionRecord.created_at.desc(), ConversionRecord.id).limit(limit + 1)).all()
+    return ConversionsOut(more=len(rows) > limit, items=[
+        ConversionOut(id=c.id, user_name=u.display_name, user_email=u.email, file_name=c.file_name,
+                      instructions=c.instructions, status=c.status, error=c.error,
+                      models=c.models.split(",") if c.models else [], tokens=c.tokens,
+                      created_at=c.created_at.replace(tzinfo=timezone.utc))  # SQLite forgets it
+        for c, u in rows[:limit]])
 
 
 def make_reset_link(db: Session, user: User, created_by: User) -> tuple[str, PasswordReset]:

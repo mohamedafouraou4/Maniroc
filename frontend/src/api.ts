@@ -183,8 +183,52 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const headers: Record<string, string> = { 'X-Maniroc': '1' };
+/** A PDF being turned into Maniroc LaTeX. */
+export interface Conversion {
+  id: string;
+  status: 'running' | 'done' | 'failed';
+  stage: 'reading' | 'checking' | 'correcting';
+  error: string | null;
+  latex: string | null;
+  /** What still stops the import, when the corrections were not enough. */
+  issues: ImportIssue[];
+  /** How many figures do not compile. */
+  figures: number;
+  /** How many could not be tried. */
+  unchecked: number;
+}
+
+/** What an admin sees of a conversion: never the PDF nor the LaTeX. */
+export interface ConversionRecord {
+  id: string;
+  user_name: string;
+  user_email: string;
+  file_name: string;
+  instructions: string;
+  status: 'running' | 'done' | 'failed' | 'cancelled';
+  /** Why it failed, or 'not_importable': done, with errors left to correct. */
+  error: string | null;
+  /** The AI models that answered. */
+  models: string[];
+  tokens: number;
+  created_at: string;
+}
+
+export interface ConversionInfo {
+  enabled: boolean;
+  /** Who receives the PDF. */
+  service: string;
+  daily_limit: number;
+  remaining: number;
+}
+
+async function request<T>(
+  method: string,
+  path: string,
+  body?: unknown,
+  options: { headers?: Record<string, string>; signal?: AbortSignal } = {},
+): Promise<T> {
+  const headers: Record<string, string> = { 'X-Maniroc': '1', ...options.headers };
   const raw = body instanceof Blob;
   if (body !== undefined) headers['Content-Type'] = raw ? body.type || 'application/octet-stream' : 'application/json';
   let res: Response;
@@ -194,12 +238,18 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
       headers,
       body: body === undefined ? undefined : raw ? body : JSON.stringify(body),
       credentials: 'same-origin',
+      signal: options.signal,
     });
   } catch {
     throw new ApiError(0, 'network', null);
   }
   if (res.status === 204) return undefined as T;
-  const data = await res.json().catch(() => null);
+  let cut = false;
+  const data = await res.json().catch(() => {
+    cut = true;
+    return null;
+  });
+  if (res.ok && cut) throw new ApiError(0, 'network', null); // the connection dropped mid-answer
   if (!res.ok) {
     const d = data?.detail;
     const code = typeof d === 'string' ? d : typeof d?.code === 'string' ? d.code : `http_${res.status}`;
@@ -223,6 +273,18 @@ export const api = {
   createProject: (title: string, aspect: Aspect) => request<Project>('POST', '/api/projects', { title, aspect }),
   importProject: (body: { latex: string; title?: string; aspect?: Aspect }) =>
     request<Project>('POST', '/api/projects/import', body),
+  conversionInfo: () => request<ConversionInfo>('GET', '/api/conversions'),
+  convertPdf: (file: File, aspect: Aspect, instructions: string, signal: AbortSignal) =>
+    request<Conversion>('POST', `/api/conversions?aspect=${encodeURIComponent(aspect)}`, file, {
+      headers: {
+        'X-Instructions': encodeURIComponent(instructions),
+        'X-File-Name': encodeURIComponent([...file.name].slice(0, 200).join('')),
+      },
+      signal,
+    }),
+  conversion: (id: string) => request<Conversion>('GET', `/api/conversions/${id}`),
+  /** Stops the user's conversion, even one whose id has not come back yet. */
+  cancelConversion: () => request<void>('DELETE', '/api/conversions'),
   project: (id: string) => request<Project>('GET', `/api/projects/${id}`),
   updateProject: (
     id: string,
@@ -252,6 +314,8 @@ export const api = {
   revokeInvite: (id: number) => request<void>('DELETE', `/api/admin/invites/${id}`),
   users: () => request<AdminUser[]>('GET', '/api/admin/users'),
   updateUser: (id: number, patch: { is_active?: boolean; role?: Role }) => request<AdminUser>('PATCH', `/api/admin/users/${id}`, patch),
+  conversions: (limit: number) =>
+    request<{ items: ConversionRecord[]; more: boolean }>('GET', `/api/admin/conversions?limit=${limit}`),
   createResetLink: (id: number) =>
     request<{ token: string; expires_at: string }>('POST', `/api/admin/users/${id}/reset-link`),
 };

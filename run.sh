@@ -6,12 +6,17 @@
 # one render worker together. Ctrl+C stops both.
 #
 # Options (environment variables): PORT (default 8000), HOST (default 127.0.0.1).
+# Other settings can go in a .env file beside this script (see docs/DEVELOPMENT.md).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BACKEND="$ROOT/backend"
 FRONTEND="$ROOT/frontend"
 PY="$BACKEND/.venv/bin/python"
+# Private settings (keys), kept out of git.
+if [[ -f "$ROOT/.env" ]]; then
+  set -a; . "$ROOT/.env"; set +a
+fi
 PORT="${PORT:-8000}"
 HOST="${HOST:-127.0.0.1}"
 

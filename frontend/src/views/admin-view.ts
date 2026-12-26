@@ -1,6 +1,6 @@
 import { html, nothing } from 'lit';
-import { api, type AdminUser, type Invite, type Role, type User } from '../api';
-import { formatDate, t } from '../i18n';
+import { api, type AdminUser, type ConversionRecord, type Invite, type Role, type User } from '../api';
+import { formatDate, t, tMaybe } from '../i18n';
 import { errorMessage, toast } from '../notify';
 import { copyLink, LightElement, textField } from './ui';
 
@@ -13,6 +13,8 @@ export class AdminView extends LightElement {
     inviteRole: { state: true },
     resetLink: { state: true },
     busy: { state: true },
+    conversions: { state: true },
+    moreConversions: { state: true },
   };
   declare user: User;
   declare invites: Invite[];
@@ -21,6 +23,10 @@ export class AdminView extends LightElement {
   declare inviteRole: Role;
   declare resetLink: { id: number; name: string; link: string } | null;
   declare busy: boolean;
+  /** null until they are loaded. */
+  declare conversions: ConversionRecord[] | null;
+  declare moreConversions: boolean;
+  private loadingConversions = false;
   /** The latest reset link asked for; a new object replaces it, so older answers are ignored. */
   private resetRequest: { user: number } | null = null;
 
@@ -32,11 +38,28 @@ export class AdminView extends LightElement {
     this.inviteRole = 'tutor';
     this.resetLink = null;
     this.busy = false;
+    this.conversions = null;
+    this.moreConversions = false;
   }
 
   connectedCallback() {
     super.connectedCallback();
     void this.load();
+    void this.loadConversions();
+  }
+
+  private async loadConversions() {
+    if (this.loadingConversions) return;
+    this.loadingConversions = true;
+    try {
+      const page = await api.conversions((this.conversions?.length ?? 0) + 50);
+      this.conversions = page.items;
+      this.moreConversions = page.more;
+    } catch (e) {
+      toast(errorMessage(e), 'negative');
+    } finally {
+      this.loadingConversions = false;
+    }
   }
 
   private async load() {
@@ -162,6 +185,56 @@ export class AdminView extends LightElement {
     </section>`;
   }
 
+  private renderConversions() {
+    const rows = this.conversions;
+    if (!rows) return nothing;
+    const chip = { running: '', done: 'chip--ok', failed: 'chip--bad', cancelled: 'chip--private' };
+    return html`<section class="stack" aria-labelledby="conversions-title">
+      <h2 id="conversions-title">${t('conversions')}</h2>
+      <p class="notes">${t('conversions_help')}</p>
+      ${rows.length === 0
+        ? html`<p class="empty">${t('no_conversions')}</p>`
+        : html`<table class="data data--top" id="conversions">
+            <thead>
+              <tr>
+                <th scope="col">${t('conv_tutor')}</th>
+                <th scope="col">${t('conv_request')}</th>
+                <th scope="col">${t('conv_result')}</th>
+                <th scope="col">${t('conv_ai')}</th>
+                <th scope="col">${t('conv_date')}</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${rows.map(
+                (c) => html`<tr>
+                  <td class="cell-name" title=${c.user_email}>${c.user_name}</td>
+                  <td class="cell-text" data-label=${t('conv_request')}>
+                    <p>${c.file_name || t('conv_unnamed')}</p>
+                    <p class="notes notes--typed">${c.instructions || t('conv_no_instructions')}</p>
+                  </td>
+                  <td data-label=${t('conv_result')}>
+                    <span class="chip ${chip[c.status]}">${t(`conv_${c.status}`)}</span>
+                    ${c.error ? html`<p class="notes">${tMaybe(`conv_err_${c.error}`, 'conv_err_generic')}</p>` : nothing}
+                  </td>
+                  <td data-label=${t('conv_ai')}>
+                    ${c.models.length
+                      ? html`${c.models.map((m) => html`<p>${m}</p>`)}
+                          ${c.tokens
+                            ? html`<p class="notes">${t('conv_tokens', { n: c.tokens.toLocaleString('fr-FR') })}</p>`
+                            : nothing}`
+                      : '–'}
+                  </td>
+                  <td data-label=${t('conv_date')}><span class="measured">${formatDate(c.created_at)}</span></td>
+                </tr>`,
+              )}
+            </tbody>
+          </table>`}
+      ${this.moreConversions
+        ? html`<div><button type="button" class="btn btn--sm" @click=${this.loadConversions}>${t('conv_more')}</button></div>`
+        : nothing}
+    </section>`;
+  }
+
   render() {
     return html`
       <div class="container page">
@@ -236,6 +309,7 @@ export class AdminView extends LightElement {
                 </tbody>
               </table>
             </section>
+            ${this.renderConversions()}
           </div>
         </div>
       </div>

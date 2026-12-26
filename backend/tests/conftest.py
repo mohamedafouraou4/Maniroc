@@ -28,6 +28,7 @@ def settings(tmp_path, monkeypatch):
     monkeypatch.setenv("MANIROC_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("MANIROC_SECURE_COOKIES", "0")
     monkeypatch.setenv("MANIROC_FRONTEND_DIST", str(tmp_path / "no-frontend"))
+    monkeypatch.delenv("MANIROC_AI_KEY", raising=False)
     _clear_caches()
     db.init_db()
     yield config.get_settings()

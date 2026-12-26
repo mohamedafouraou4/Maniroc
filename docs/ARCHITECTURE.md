@@ -140,6 +140,8 @@ Nothing is compiled as is: each paragraph and formula is checked by the same all
 
 `frontend/public/guide/prompt-llm.md` is a prompt tutors give to an LLM, with a PDF or LaTeX course, to produce a file in this format.
 
+`backend/maniroc/convert.py` does the same on the server when an AI service is configured: it sends the PDF with that prompt and the format description, runs the answer through the importer, compiles its figures in the sandbox, and returns errors to the service for correction, at most twice. The tutor then reads the LaTeX in the import dialog before the project is created. The PDF is only held in memory; the `conversions` table keeps who asked, the file name, the instructions and the outcome for 90 days, for admins and for the daily limit; the answer is untrusted text that goes through the same allowlist as any import.
+
 ## 9. Tutors and sharing
 
 - **Roles:** `admin` (invites tutors, manages accounts, makes password reset links), `tutor`. The

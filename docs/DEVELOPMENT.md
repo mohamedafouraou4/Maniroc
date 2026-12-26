@@ -94,6 +94,27 @@ The account whose email is `MANIROC_ADMIN_EMAIL` is the main admin. Other admins
 deactivate it or make a reset link for it, and nobody can sign up with that email: it is created
 on the server only (`run.sh` or `create-admin`). All other admins have equal rights.
 
+## 7. Converting PDF lessons (optional)
+
+"Convertir un PDF" sends a lesson to an external AI service, which writes it in Maniroc's LaTeX
+format. It is off until these are set, for example in a `.env` file at the root of the project
+(git-ignored, read by `run.sh`):
+
+```
+MANIROC_AI_URL=https://…          # the service must offer POST {url}/models/{model}:generateContent
+MANIROC_AI_KEY=…
+MANIROC_AI_MODELS=first,second    # tried in order when one is busy
+MANIROC_AI_NAME="Name shown to tutors"
+```
+
+The prompt is the guide's own (`frontend/public/guide/prompt-llm.md` and `format-latex.md`). Check the
+service's terms before opening it to tutors: free offers often reuse what they receive, and may not
+cover users in some countries.
+
+The admin page lists the conversions of the last 90 days: tutor, date, file name, instructions, result,
+models and tokens. The PDF and the LaTeX are never stored. The daily limit counts these records, so it
+survives a restart.
+
 ## Settings (environment variables)
 
 | Variable | Default | Meaning |
@@ -110,6 +131,8 @@ on the server only (`run.sh` or `create-admin`). All other admins have equal rig
 | `MANIROC_RENDER_MEMORY_MB` | `3072` | Address-space limit per render |
 | `MANIROC_MAX_ACTIVE_JOBS` | `4` | Queued + running renders and exports per tutor |
 | `MANIROC_MAX_UPLOAD_MB` | `50` | Largest audio file a tutor can upload |
+| `MANIROC_AI_URL`, `_KEY`, `_MODELS`, `_NAME` | none | PDF conversion (section 7) |
+| `MANIROC_AI_DAILY_LIMIT` | `10` | PDF conversions per tutor in 24 hours |
 | `MANIROC_FRONTEND_DIST` | `frontend/dist` | Built frontend to serve |
 
 ## Where things are

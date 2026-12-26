@@ -98,6 +98,24 @@ class Asset(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class ConversionRecord(Base):
+    """What an admin sees of a PDF conversion (never the PDF nor the LaTeX), and what the daily limit counts."""
+
+    __tablename__ = "conversions"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    file_name: Mapped[str] = mapped_column(String(200))
+    instructions: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(16), default="running")  # running | done | failed | cancelled
+    # Why it failed, or "not_importable": done, but the tutor has errors to correct.
+    error: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    models: Mapped[str] = mapped_column(String(300), default="")  # those that answered, comma separated
+    tokens: Mapped[int] = mapped_column(Integer, default=0)
+    counted: Mapped[bool] = mapped_column(Boolean, default=True)  # towards the daily limit
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+
+
 class RenderJob(Base):
     __tablename__ = "render_jobs"
 
