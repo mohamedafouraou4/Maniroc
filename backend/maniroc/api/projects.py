@@ -149,14 +149,14 @@ def update_project(project_id: str, body: ProjectUpdate, user: User = Depends(cu
 @router.delete("/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_project(project_id: str, user: User = Depends(current_user), db: Session = Depends(get_db)):
     p = get_owned_project(project_id, db, user)
-    asset_ids = db.scalars(select(Asset.id).where(Asset.project_id == p.id)).all()
+    asset_files = [a.file_name for a in db.scalars(select(Asset).where(Asset.project_id == p.id))]
     export_ids = db.scalars(select(RenderJob.id).where(RenderJob.project_id == p.id,
                                                        RenderJob.kind == "export")).all()
     db.delete(p)
     db.commit()
     # Rows go with the project (ON DELETE CASCADE); their files are removed here.
     settings = get_settings()
-    for asset_id in asset_ids:
-        (settings.assets_dir / f"{asset_id}.m4a").unlink(missing_ok=True)
+    for name in asset_files:
+        (settings.assets_dir / name).unlink(missing_ok=True)
     for job_id in export_ids:
         (settings.exports_dir / f"{job_id}.mp4").unlink(missing_ok=True)

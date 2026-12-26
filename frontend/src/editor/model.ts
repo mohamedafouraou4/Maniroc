@@ -2,7 +2,8 @@
 // instant-preview state of an object at any time. Mirrors backend/maniroc/schema.py
 // and backend/maniroc/render/runtime.py.
 import { stripColors } from './colors';
-import type { Aspect, AudioClip, FigureObject, MathObject, Slide, SlideObject, TextObject, TimelineItem } from '../api';
+import { DEFAULT_DIRECTION, PICTURE_EFFECTS, pictureState } from './pictures';
+import type { Aspect, Asset, AudioClip, FigureObject, ImageObject, MathObject, Slide, SlideObject, TextObject, TimelineItem } from '../api';
 
 export type Role = 'in' | 'emphasis' | 'out' | 'transform';
 
@@ -33,12 +34,36 @@ export const EFFECTS: Record<string, Role> = {
   TransformMatchingShapes: 'transform',
   ReplacementTransform: 'transform',
   FadeTransform: 'transform',
+  // For pictures only (see pictures.ts).
+  SlideIn: 'in',
+  ZoomIn: 'in',
+  BounceIn: 'in',
+  DropIn: 'in',
+  WipeIn: 'in',
+  FlipIn: 'in',
+  SlowZoom: 'emphasis',
+  Pulse: 'emphasis',
+  Shake: 'emphasis',
+  Swing: 'emphasis',
+  Float: 'emphasis',
+  SlideOut: 'out',
+  ZoomOut: 'out',
+  SpinOut: 'out',
+  WipeOut: 'out',
+  FlipOut: 'out',
 };
+const PICTURE_ONLY = new Set(['SlideIn', 'ZoomIn', 'BounceIn', 'DropIn', 'WipeIn', 'FlipIn', 'SlowZoom', 'Pulse', 'Shake', 'Swing',
+  'Float', 'SlideOut', 'ZoomOut', 'SpinOut', 'WipeOut', 'FlipOut']);
+
+/** Whether this kind of object can have this effect (the server refuses the others). */
+export function effectFits(effect: string, type: SlideObject['type']): boolean {
+  return type === 'image' ? Object.hasOwn(PICTURE_EFFECTS, effect) : Object.hasOwn(EFFECTS, effect) && !PICTURE_ONLY.has(effect);
+}
 
 export const ROLES: Role[] = ['in', 'emphasis', 'out', 'transform'];
 
-export function effectsOf(role: Role): string[] {
-  return Object.keys(EFFECTS).filter((name) => EFFECTS[name] === role);
+export function effectsOf(role: Role, type: SlideObject['type']): string[] {
+  return Object.keys(type === 'image' ? PICTURE_EFFECTS : EFFECTS).filter((name) => EFFECTS[name] === role && effectFits(name, type));
 }
 
 export const EASINGS = [
@@ -56,9 +81,22 @@ export const EASINGS = [
 export const SHIFTS = ['none', 'up', 'down', 'left', 'right'] as const;
 
 /** Effects whose parameters the inspector offers. */
-export const HAS_SHIFT = new Set(['FadeIn', 'FadeOut', 'GrowFromEdge']);
+export const HAS_SHIFT = new Set(['FadeIn', 'FadeOut', 'GrowFromEdge', 'SlideIn', 'SlideOut', 'WipeIn', 'WipeOut']);
 export const HAS_COLOR = new Set(['Indicate', 'Circumscribe', 'Flash', 'FocusOn', 'FadeToColor', 'ShowPassingFlash']);
-export const HAS_SCALE = new Set(['Indicate', 'Wiggle']);
+/** The largest scale of an object (the server has the same limits). */
+export const maxScale = (type: SlideObject['type']) => (type === 'image' ? 10 : 5);
+/** Effects with a movement of their own, whatever the easing. */
+const OWN_MOTION = new Set(['DropIn', 'BounceIn', 'SlowZoom', 'Pulse', 'Shake', 'Swing', 'Float', 'Blink']);
+
+/** The easings that change something for an effect, on this kind of object. */
+export function easingsFor(effect: string, type: SlideObject['type']): readonly string[] {
+  if (type !== 'image') return EASINGS;
+  // A picture that comes in and goes back out would then appear at once.
+  return OWN_MOTION.has(effect) ? [] : EASINGS.filter((name) => name !== 'there_and_back');
+}
+
+/** Effects with a size factor, and the one they use when none is set. */
+export const HAS_SCALE: Record<string, number> = { Indicate: 1.2, Wiggle: 1.1, SlowZoom: 1.2, Pulse: 1.15 };
 
 export const HIGHLIGHT = '#f7d96f'; // Manim's YELLOW, the render default
 /** Manim frame size in units: 16:9 is 14.222 × 8, a vertical reel 8 × 14.222. */
@@ -171,6 +209,12 @@ export function slideLength(slide: Slide): number {
   return slide.duration;
 }
 
+/** Where a slide may be made to end: from 1 s, and never before its last effect or voice clip. */
+export function clampSlideEnd(slide: Slide, end: number): number {
+  const least = Math.max(1, Math.ceil(Math.max(lastEnd(slide), audioEnd(slide)) * 100 - 1e-6) / 100);
+  return Math.min(MAX_SLIDE_SECONDS, Math.max(least, roundTime(end)));
+}
+
 /** A fixed slide length never cuts off an effect (the server rejects that) or a voice clip. */
 export function fitDuration(slide: Slide): void {
   if (slide.duration === 'auto') return;
@@ -211,7 +255,9 @@ export function objectLabel(obj: SlideObject): string {
   // Text labels drop formatting commands and braces: "\textbf{Définition.}" reads "Définition.".
   // A figure shows its first drawing command: "\draw[->] (0,0) -- (2,0)".
   const raw =
-    obj.type === 'math'
+    obj.type === 'image'
+      ? obj.name || 'Image'
+      : obj.type === 'math'
       ? obj.latex
       : obj.type === 'figure'
         ? obj.tikz.replace(/\\begin\s*\{tikzpicture\}(\[[^\]]*\])?/, '').replace(/%[^\n]*/g, '').trim() || 'TikZ'
@@ -234,8 +280,9 @@ export function transformInto(slide: Slide, objectId: string): TimelineItem | un
  * come after `end`. `except` is a transform being edited (its own "into" stays possible).
  */
 export function transformCandidates(slide: Slide, objectId: string, end: number, except?: string): SlideObject[] {
+  if (slide.objects.find((o) => o.id === objectId)?.type === 'image') return [];
   return slide.objects.filter((o) => {
-    if (o.id === objectId) return false;
+    if (o.id === objectId || o.type === 'image') return false; // pictures cannot be morphed
     const from = transformInto(slide, o.id);
     if (from && from.id !== except) return false;
     // No cycle: the object turning into this one cannot be what this one turns into.
@@ -299,11 +346,11 @@ export function newItem(slide: Slide, objectId: string, effect: string, at: numb
   const after = items.reduce((m, a) => Math.max(m, a.start + a.duration), from ? from.start + from.duration : 0);
   const role = EFFECTS[effect];
   // Drawing a figure in code order takes longer, at a steady pen speed.
-  const duration = effect === 'DrawInOrder' ? 4 : role === 'emphasis' ? 1 : 1.5;
+  const duration = effect === 'DrawInOrder' || effect === 'SlowZoom' ? 4 : effect === 'Float' ? 2 : role === 'emphasis' ? 1 : 1.5;
   // At the playhead (early enough to fit in the slide), or after the object's last effect.
   const start = roundTime(Math.max(after, Math.min(at, MAX_SLIDE_SECONDS - duration)));
   const easing = effect === 'DrawInOrder' ? 'linear' : 'smooth';
-  const params: TimelineItem['params'] = { shift: 'none' };
+  const params: TimelineItem['params'] = { shift: DEFAULT_DIRECTION[effect] ?? 'none' };
   // The caller sets params.into with setTransformInto, which also removes that object's entrance.
   if (role === 'transform') params.into = transformCandidates(slide, objectId, start + duration)[0]?.id ?? null;
   return { id: newId('a', slideIds(slide)), effect, target: objectId, start, duration, easing, params };
@@ -337,6 +384,12 @@ export function newFigure(slide: Slide, tikz = FIGURE_SAMPLE): FigureObject {
   return { id: newId('o', slideIds(slide)), type: 'figure', tikz, position: [0, 0], scale: 1, color: '#ffffff' };
 }
 
+export function newImage(slide: Slide, asset: Asset): ImageObject {
+  return {
+    id: newId('o', slideIds(slide)), type: 'image', asset: asset.id, name: asset.name, position: [0, 0], scale: 1, color: '#ffffff',
+  };
+}
+
 export function newSlide(): Slide {
   const slide: Slide = { id: randomSlideId(), title: '', notes: '', objects: [], timeline: [], audio: [], duration: 'auto' };
   const obj = newMath(slide, 'a^2 + b^2 = c^2');
@@ -367,6 +420,9 @@ export interface ObjState {
   tint: string | null;
   tintAmount: number;
   helper: Helper | null;
+  /** Pictures: horizontal stretch (turning over), and the side missing while `reveal` < 1. */
+  flip?: number;
+  cut?: string;
 }
 
 /** GrowFromEdge: the edge the object grows from ("none" is Manim's default, the bottom). */
@@ -387,7 +443,8 @@ const SHIFT_VEC: Record<string, [number, number]> = {
 };
 
 /** Approximate what Manim shows for one object at time t (seconds from slide start). */
-export function stateAt(slide: Slide, obj: SlideObject, t: number): ObjState {
+export function stateAt(slide: Slide, obj: SlideObject, t: number, aspect: Aspect): ObjState {
+  if (obj.type === 'image') return pictureState(obj, itemsOf(slide, obj.id), t, aspect === '9:16');
   const s: ObjState = {
     visible: true, opacity: 1, reveal: 1, scale: 1, dx: 0, dy: 0, rotate: 0, origin: '50% 50%', tint: null, tintAmount: 0,
     helper: null,

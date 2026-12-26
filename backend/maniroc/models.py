@@ -85,7 +85,7 @@ class Project(Base):
 
 
 class Asset(Base):
-    """An audio file uploaded or recorded for a project, stored normalised as AAC (.m4a)."""
+    """A file of a project, stored normalised: audio uploaded or recorded (AAC, .m4a) or a picture (.webp)."""
 
     __tablename__ = "assets"
 
@@ -93,9 +93,16 @@ class Asset(Base):
     project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
     owner_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     name: Mapped[str] = mapped_column(String(120))
-    duration: Mapped[float] = mapped_column(Float)
+    kind: Mapped[str] = mapped_column(String(16), default="audio")  # "audio" | "image"
+    duration: Mapped[float] = mapped_column(Float)  # 0 for a picture
+    width: Mapped[int] = mapped_column(Integer, default=0)  # pixels, pictures only
+    height: Mapped[int] = mapped_column(Integer, default=0)
     size: Mapped[int] = mapped_column(Integer)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    @property
+    def file_name(self) -> str:
+        return f"{self.id}.webp" if self.kind == "image" else f"{self.id}.m4a"
 
 
 class ConversionRecord(Base):

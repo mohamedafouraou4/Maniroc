@@ -45,6 +45,9 @@ def get_sessionmaker() -> sessionmaker[Session]:
 _ADDED_COLUMNS = [
     ("render_jobs", "kind", "VARCHAR(16) NOT NULL DEFAULT 'slide'"),
     ("render_jobs", "progress", "FLOAT NOT NULL DEFAULT 0"),
+    ("assets", "kind", "VARCHAR(16) NOT NULL DEFAULT 'audio'"),
+    ("assets", "width", "INTEGER NOT NULL DEFAULT 0"),
+    ("assets", "height", "INTEGER NOT NULL DEFAULT 0"),
 ]
 
 

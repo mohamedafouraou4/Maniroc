@@ -1,16 +1,19 @@
 import { css, html, LitElement, nothing } from 'lit';
-import type { Aspect, Asset, AudioClip, LatexError, ProjectDocument, Slide, SlideObject, TimelineItem } from '../api';
+import type { Aspect, Asset, AudioClip, ImageObject, LatexError, ProjectDocument, Slide, SlideObject, TimelineItem } from '../api';
 import { t, tMaybe, type MessageKey } from '../i18n';
 import {
   addableRoles,
   audioEnd,
+  clampSlideEnd,
   BACKGROUNDS,
-  EASINGS,
+  easingsFor,
   EFFECTS,
   effectsOf,
+  frameSize,
   formatTime,
   HAS_COLOR,
   HAS_SCALE,
+  maxScale,
   HAS_SHIFT,
   HIGHLIGHT,
   itemsOf,
@@ -28,6 +31,7 @@ import {
 } from './model';
 import { colorSelection } from './colors';
 import { figureEvents, figurePreview } from './figures';
+import { DEFAULT_DIRECTION, PICTURE_UNITS } from './pictures';
 import type { Selection } from './timeline';
 
 export type DocEdit = { key: string; fn: (doc: ProjectDocument, slide: Slide) => void };
@@ -39,6 +43,7 @@ export type DocEdit = { key: string; fn: (doc: ProjectDocument, slide: Slide) =>
  *  select {kind,id} | null
  *  add-effect {objectId, effect}
  *  delete-object {id}, delete-item {id}, delete-clip {id}
+ *  arrange {id, to: 'front' | 'back'}
  *  clip-move {id,start,key}, clip-resize {id,duration,key}, clip-trim {id,trim,key}
  */
 export class EditorInspector extends LitElement {
@@ -269,6 +274,7 @@ export class EditorInspector extends LitElement {
             <sp-menu-item value="auto">${t('duration_auto')}</sp-menu-item>
             <sp-menu-item value="fixed">${t('duration_fixed')}</sp-menu-item>
           </sp-picker>
+          <p class="hint">${t('duration_hint')}</p>
         </div>
         ${auto
           ? nothing
@@ -278,7 +284,7 @@ export class EditorInspector extends LitElement {
                 ?disabled=${this.readonly} .formatOptions=${{ maximumFractionDigits: 1 }}
                 @change=${(e: Event) =>
                   this.edit('slide-duration-value', (_d, sl) => {
-                    sl.duration = Math.min(600, Math.max(this.num(e), lastEnd(sl), 1));
+                    if (Number.isFinite(this.num(e))) sl.duration = clampSlideEnd(sl, this.num(e));
                   })}></sp-number-field>
             </div>`}
         <div class="field">
@@ -364,8 +370,10 @@ export class EditorInspector extends LitElement {
     const roles = this.readonly ? [] : addableRoles(this.slide, obj.id);
     return html`
       <section>
-        <h2>${obj.type === 'math' ? t('formula') : obj.type === 'figure' ? t('figure_object') : t('text_object')}</h2>
-        ${obj.type === 'figure'
+        <h2>${obj.type === 'image' ? t('image_object') : obj.type === 'math' ? t('formula') : obj.type === 'figure' ? t('figure_object') : t('text_object')}</h2>
+        ${obj.type === 'image'
+          ? this.renderPicture(obj)
+          : obj.type === 'figure'
           ? html`<sp-textfield class="ltr mono" multiline grows spellcheck="false" label=${t('figure_object')} .value=${obj.tikz}
               ?readonly=${this.readonly} ?invalid=${errors.length > 0}
               @input=${(e: Event) => this.emit('latex-input', { objectId: obj.id, value: this.val(e) })}>
@@ -402,7 +410,7 @@ export class EditorInspector extends LitElement {
                   <sp-menu-item value="left">${t('align_left')}</sp-menu-item>
                 </sp-picker>
               </div>`}
-        ${obj.type === 'figure' || this.readonly
+        ${obj.type === 'figure' || obj.type === 'image' || this.readonly
           ? nothing
           : html`<div class="field">
               <sp-field-label>${t('ink_selection')}</sp-field-label>
@@ -416,11 +424,13 @@ export class EditorInspector extends LitElement {
               </div>
               <p class="hint">${this.inkHint || t('ink_hint')}</p>
             </div>`}
-        <div class="field">
+        ${obj.type === 'image'
+          ? nothing
+          : html`<div class="field">
           <sp-field-label>${obj.type === 'figure' ? t('figure_color') : t('color')}</sp-field-label>
           ${this.swatches(obj.color, (c) => this.editObject(obj, '', (o) => (o.color = c)))}
           ${obj.type === 'figure' ? html`<p class="hint">${t('figure_color_hint')}</p>` : nothing}
-        </div>
+        </div>`}
         <div class="pair">
           <div class="field">
             <sp-field-label for="px">${t('position_x')}</sp-field-label>
@@ -435,7 +445,7 @@ export class EditorInspector extends LitElement {
               @change=${(e: Event) => this.editObject(obj, 'y', (o) => (o.position = [o.position[0], this.num(e)]))}></sp-number-field>
           </div>
         </div>
-        <sp-slider label=${t('scale')} min="0.1" max="5" step="0.1" .value=${obj.scale} ?disabled=${this.readonly}
+        <sp-slider label=${t('scale')} min="0.1" max=${maxScale(obj.type)} step="0.1" .value=${obj.scale} ?disabled=${this.readonly}
           .formatOptions=${{ maximumFractionDigits: 1 }}
           @input=${(e: Event) => this.editObject(obj, 'scale', (o) => (o.scale = this.num(e)))}></sp-slider>
       </section>
@@ -461,7 +471,7 @@ export class EditorInspector extends LitElement {
               ${roles.map(
                 (role) => html`<sp-menu-group>
                   <span slot="header">${t(`role_${role}` as MessageKey)}</span>
-                  ${effectsOf(role).map((name) => html`<sp-menu-item value=${name}>${t(`effect_${name}` as MessageKey)}</sp-menu-item>`)}
+                  ${effectsOf(role, obj.type).map((name) => html`<sp-menu-item value=${name}>${t(`effect_${name}` as MessageKey)}</sp-menu-item>`)}
                 </sp-menu-group>`,
               )}
             </sp-picker>`
@@ -474,21 +484,42 @@ export class EditorInspector extends LitElement {
     `;
   }
 
+  /** A picture's own settings: its file, and its place among the other objects. */
+  private renderPicture(obj: ImageObject) {
+    const asset = this.assets.find((a) => a.id === obj.asset);
+    if (this.readonly) return html`<p class="hint">${obj.name}</p>`;
+    return html`<p class="hint">${obj.name}</p>
+      <div class="inks">
+        <sp-button size="s" variant="secondary" treatment="outline" ?disabled=${!asset?.height} @click=${() => {
+          const f = frameSize(this.doc.settings.aspect);
+          const ratio = asset!.width / asset!.height;
+          const [w, h] = [PICTURE_UNITS * Math.min(1, ratio), PICTURE_UNITS * Math.min(1, 1 / ratio)];
+          this.editObject(obj, '', (o) => {
+            o.scale = Math.min(maxScale('image'), Math.ceil(Math.max(f.w / w, f.h / h) * 100) / 100);
+            o.position = [0, 0];
+          });
+        }}>${t('image_fill')}</sp-button>
+        <sp-button size="s" variant="secondary" treatment="outline" @click=${() => this.emit('arrange', { id: obj.id, to: 'front' })}>${t('to_front')}</sp-button>
+        <sp-button size="s" variant="secondary" treatment="outline" @click=${() => this.emit('arrange', { id: obj.id, to: 'back' })}>${t('to_back')}</sp-button>
+      </div>`;
+  }
+
   /** Several objects selected: what can be done to all of them at once. */
   private renderObjects(objs: SlideObject[]) {
     const ids = objs.map((o) => o.id);
+    const coloured = objs.some((o) => o.type !== 'image');
     const same = objs.every((o) => o.color.toLowerCase() === objs[0].color.toLowerCase());
     return html`
       <section>
         <h2>${t('objects_selected', { n: objs.length })}</h2>
-        <div class="field">
+        ${coloured ? html`<div class="field">
           <sp-field-label>${t('color')}</sp-field-label>
           ${this.swatches(same ? objs[0].color : '', (c) =>
             this.edit('', (_doc, slide) => {
               for (const o of slide.objects) if (ids.includes(o.id)) o.color = c;
             }),
           )}
-        </div>
+        </div>` : nothing}
         <p class="hint">${t('objects_hint')}</p>
         ${this.readonly
           ? nothing
@@ -500,6 +531,7 @@ export class EditorInspector extends LitElement {
 
   private renderItem(item: TimelineItem) {
     const role = EFFECTS[item.effect];
+    const type = this.slide.objects.find((o) => o.id === item.target)?.type ?? 'text';
     return html`
       <section>
         <h2>${t('effect')} · ${t(`role_${role}` as MessageKey)}</h2>
@@ -507,7 +539,7 @@ export class EditorInspector extends LitElement {
           <sp-field-label for="ef">${t('effect')}</sp-field-label>
           <sp-picker id="ef" label=${t('effect')} .value=${item.effect} ?disabled=${this.readonly}
             @change=${(e: Event) => this.editItem(item, '', (a) => (a.effect = this.val(e)))}>
-            ${effectsOf(role).map((name) => html`<sp-menu-item value=${name}>${t(`effect_${name}` as MessageKey)}</sp-menu-item>`)}
+            ${effectsOf(role, type).map((name) => html`<sp-menu-item value=${name}>${t(`effect_${name}` as MessageKey)}</sp-menu-item>`)}
           </sp-picker>
         </div>
         <div class="pair">
@@ -524,13 +556,13 @@ export class EditorInspector extends LitElement {
               @change=${(e: Event) => this.emit('item-resize', { id: item.id, duration: this.num(e), key: `dur:${item.id}` })}></sp-number-field>
           </div>
         </div>
-        ${role === 'emphasis'
+        ${role === 'emphasis' || !easingsFor(item.effect, type).length
           ? nothing
           : html`<div class="field">
               <sp-field-label for="ee">${t('easing')}</sp-field-label>
               <sp-picker id="ee" label=${t('easing')} .value=${item.easing} ?disabled=${this.readonly}
                 @change=${(e: Event) => this.editItem(item, '', (a) => (a.easing = this.val(e)))}>
-                ${EASINGS.map((name) => html`<sp-menu-item value=${name}>${t(`easing_${name}` as MessageKey)}</sp-menu-item>`)}
+                ${easingsFor(item.effect, type).map((name) => html`<sp-menu-item value=${name}>${t(`easing_${name}` as MessageKey)}</sp-menu-item>`)}
               </sp-picker>
             </div>`}
         ${role === 'transform' ? this.renderInto(item) : nothing}
@@ -548,9 +580,10 @@ export class EditorInspector extends LitElement {
           : HAS_SHIFT.has(item.effect)
           ? html`<div class="field">
               <sp-field-label for="sh">${t('shift')}</sp-field-label>
-              <sp-picker id="sh" label=${t('shift')} .value=${item.params?.shift ?? 'none'} ?disabled=${this.readonly}
+              <sp-picker id="sh" label=${t('shift')} 
+                .value=${(item.params?.shift ?? 'none') === 'none' ? (DEFAULT_DIRECTION[item.effect] ?? 'none') : item.params.shift} ?disabled=${this.readonly}
                 @change=${(e: Event) => this.editItem(item, '', (a) => (a.params = { ...a.params, shift: this.val(e) }))}>
-                ${SHIFTS.map((s) => html`<sp-menu-item value=${s}>${t(`shift_${s}` as MessageKey)}</sp-menu-item>`)}
+                ${SHIFTS.filter((s) => s !== 'none' || !DEFAULT_DIRECTION[item.effect]).map((s) => html`<sp-menu-item value=${s}>${t(`shift_${s}` as MessageKey)}</sp-menu-item>`)}
               </sp-picker>
             </div>`
           : nothing}
@@ -562,9 +595,9 @@ export class EditorInspector extends LitElement {
               )}
             </div>`
           : nothing}
-        ${HAS_SCALE.has(item.effect)
+        ${HAS_SCALE[item.effect]
           ? html`<sp-slider label=${t('size_factor')} min="0.2" max="3" step="0.05"
-              .value=${item.params?.scale ?? (item.effect === 'Indicate' ? 1.2 : 1.1)} ?disabled=${this.readonly}
+              .value=${item.params?.scale ?? HAS_SCALE[item.effect]} ?disabled=${this.readonly}
               .formatOptions=${{ maximumFractionDigits: 2 }}
               @input=${(e: Event) => this.editItem(item, 'pscale', (a) => (a.params = { ...a.params, scale: this.num(e) }))}></sp-slider>`
           : nothing}

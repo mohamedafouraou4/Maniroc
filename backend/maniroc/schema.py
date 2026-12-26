@@ -70,6 +70,29 @@ EFFECTS: dict[str, str] = {
     "ReplacementTransform": "transform",
     "FadeTransform": "transform",
 }
+# Effects made for pictures (runtime.picture_state draws them); other objects do not have them.
+PICTURE_ONLY: dict[str, str] = {
+    "SlideIn": "in",
+    "DropIn": "in",
+    "BounceIn": "in",
+    "ZoomIn": "in",
+    "WipeIn": "in",
+    "FlipIn": "in",
+    "SlowZoom": "emphasis",  # keeps its final size
+    "Pulse": "emphasis",
+    "Shake": "emphasis",
+    "Swing": "emphasis",
+    "Float": "emphasis",
+    "SlideOut": "out",
+    "ZoomOut": "out",
+    "WipeOut": "out",
+    "SpinOut": "out",
+    "FlipOut": "out",
+}
+EFFECTS |= PICTURE_ONLY
+# Every effect a picture can have: the others draw strokes or letters, which it has not.
+PICTURE_EFFECTS = {*PICTURE_ONLY, "FadeIn", "GrowFromCenter", "SpinInFromNothing", "Blink", "FadeOut",
+                   "ShrinkToCenter"}
 EffectName = Literal[tuple(EFFECTS)]  # type: ignore[valid-type]
 
 class Strict(BaseModel):
@@ -144,7 +167,19 @@ class FigureObject(Strict):
         return v
 
 
-SlideObject = Annotated[Union[MathObject, TextObject, FigureObject], Field(discriminator="type")]
+class ImageObject(Strict):
+    """An uploaded picture. At scale 1 its longest side is runtime.PICTURE_UNITS units."""
+
+    id: Id
+    type: Literal["image"]
+    asset: AssetId
+    name: Annotated[str, Field(max_length=120)] = ""  # the file's, shown in the timeline
+    position: tuple[Coord, Coord] = (0.0, 0.0)
+    scale: Annotated[float, Field(ge=0.1, le=10.0)] = 1.0  # a tall photo must be able to fill a wide frame
+    color: Color = "#ffffff"  # common to all objects; a picture does not use it
+
+
+SlideObject = Annotated[Union[MathObject, TextObject, FigureObject, ImageObject], Field(discriminator="type")]
 
 
 class EffectParams(Strict):
@@ -202,12 +237,15 @@ class Slide(Strict):
         if len(ids) != len(set(ids)):
             raise ValueError("slide:duplicate_id")
         object_ids = {o.id for o in self.objects}
+        pictures = {o.id for o in self.objects if o.type == "image"}
         by_target: dict[str, list[TimelineItem]] = {}
         for item in self.timeline:
             if item.target not in object_ids:
                 raise ValueError(f"timeline:unknown_target:{item.id}")
             if item.end > MAX_SLIDE_SECONDS:
                 raise ValueError(f"timeline:too_long:{item.id}")
+            if item.effect not in PICTURE_EFFECTS if item.target in pictures else item.effect in PICTURE_ONLY:
+                raise ValueError(f"timeline:wrong_effect:{item.id}")
             by_target.setdefault(item.target, []).append(item)
         for target, items in by_target.items():
             items.sort(key=lambda a: a.start)
@@ -230,7 +268,7 @@ class Slide(Strict):
                     raise ValueError(f"timeline:into_without_transform:{item.id}")
                 continue
             into = item.params.into
-            if into is None or into not in object_ids or into == item.target or into in into_seen:
+            if into is None or into not in object_ids or into == item.target or into in into_seen or into in pictures:
                 raise ValueError(f"timeline:bad_transform:{item.id}")
             into_seen.add(into)
             for other in by_target.get(into, []):

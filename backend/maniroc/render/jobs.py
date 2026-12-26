@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from ..config import get_settings
 from ..models import RenderJob, utcnow
-from ..schema import EFFECTS, ProjectDocument, Slide, frame_size
+from ..schema import EFFECTS, PICTURE_ONLY, ProjectDocument, Slide, frame_size
 from .runtime import RUNTIME_VERSION
 
 # Landscape pixel sizes; 9:16 swaps width and height.
@@ -53,7 +53,7 @@ def build_payload(doc: ProjectDocument, slide: Slide, quality: str,
         "fps": fps,
         "background": doc.settings.background,
         "total": slide.total_seconds(fps),
-        "enter_effects": sorted(k for k, role in EFFECTS.items() if role == "in"),
+        "enter_effects": sorted(k for k, role in EFFECTS.items() if role == "in" and k not in PICTURE_ONLY),
     }
 
 

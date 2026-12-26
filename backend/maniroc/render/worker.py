@@ -140,12 +140,32 @@ def _supervise(job_id: str, job_dir: Path, command: list[str] | None, timeout_s:
             _kill(proc)
 
 
-def _render_slide(job_id: str, work_dir: Path, payload_json: str, key: str) -> Path:
+def _copy_pictures(project_id: str, payload_json: str, work_dir: Path) -> None:
+    """Put the slide's pictures where the sandbox can read them: only files of this project."""
+    objects = json.loads(payload_json)["slide"]["objects"]
+    wanted = {o["asset"]: o["name"] for o in objects if o["type"] == "image"}
+    if not wanted:
+        return
+    with get_sessionmaker()() as db:
+        assets = {a.id: a for a in db.scalars(select(Asset).where(
+            Asset.project_id == project_id, Asset.kind == "image", Asset.id.in_(wanted)))}
+    folder = work_dir / "pictures"
+    folder.mkdir(exist_ok=True)
+    for asset_id, name in wanted.items():
+        asset = assets.get(asset_id)
+        source = get_settings().assets_dir / asset.file_name if asset else None
+        if source is None or not source.is_file():
+            raise Failed(f"image_missing: {name or asset_id}")
+        shutil.copyfile(source, folder / f"{asset_id}.webp")
+
+
+def _render_slide(job_id: str, project_id: str, work_dir: Path, payload_json: str, key: str) -> Path:
     """Render one slide in ``work_dir`` and store it in the cache. Returns the cached file."""
     settings = get_settings()
     work_dir.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(RUNTIME_FILE, work_dir / "runtime.py")
     (work_dir / "job.json").write_text(payload_json, encoding="utf-8")
+    _copy_pictures(project_id, payload_json, work_dir)
     _supervise(job_id, work_dir, None, settings.render_timeout_s)
     result = json.loads((work_dir / "result.json").read_text())
     video = (work_dir / result["video"]).resolve()
@@ -180,7 +200,8 @@ def _export(job: RenderJob, job_dir: Path) -> None:
     for i, slide in enumerate(doc.slides):
         slide_payload = build_payload(doc, slide, "final", resolution=resolution)
         key = cache_key(slide_payload)
-        video = cached_video(key) or _render_slide(job.id, job_dir / f"render{i}", json.dumps(slide_payload), key)
+        video = cached_video(key) or _render_slide(job.id, job.project_id, job_dir / f"render{i}",
+                                                   json.dumps(slide_payload), key)
         _set_progress(job.id, (2 * i + 1) / steps)
         shutil.copyfile(video, job_dir / f"slide{i}.mp4")
         total = slide_payload["total"]
@@ -220,7 +241,7 @@ def run_job(job: RenderJob) -> tuple[str, str | None]:
         if job.kind == "export":
             _export(job, job_dir)
         else:
-            _render_slide(job.id, job_dir, job.payload, job.cache_key)
+            _render_slide(job.id, job.project_id, job_dir, job.payload, job.cache_key)
         return "done", None
     except Cancelled:
         return "cancelled", None

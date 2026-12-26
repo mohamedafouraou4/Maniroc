@@ -4,15 +4,15 @@ import katexCss from 'katex/dist/katex.min.css?inline';
 import 'katex/dist/katex.min.css';
 import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
 import { unsafeHTML } from 'lit/directives/unsafe-html.js';
-import { objectSource, type Aspect, type FigureObject, type Slide, type SlideObject } from '../api';
+import { objectSource, type Aspect, type Asset, type FigureObject, type ImageObject, type Slide, type SlideObject } from '../api';
 import { t, tMaybe } from '../i18n';
 import { colorSelection, forKatex } from './colors';
 import { figureEvents, figurePreview } from './figures';
-import { centreLimits, frameSize, shiftRange, stateAt, SWATCHES, TEXT_WIDTH_MAX, TEXT_WIDTH_MIN, type Helper, type ObjState } from './model';
+import { centreLimits, frameSize, maxScale, shiftRange, stateAt, SWATCHES, TEXT_WIDTH_MAX, TEXT_WIDTH_MIN, type Helper, type ObjState } from './model';
+import { PICTURE_UNITS } from './pictures';
 import { textToHtml } from './textpreview';
 
 const SCALE_MIN = 0.1;
-const SCALE_MAX = 5;
 
 type Handle = 'nw' | 'ne' | 'sw' | 'se' | 'e' | 'w';
 interface Box {
@@ -55,6 +55,7 @@ export class EditorStage extends LitElement {
     videoTime: { type: Number },
     playing: { type: Boolean },
     invalid: { attribute: false },
+    assets: { attribute: false },
   };
   declare slide: Slide;
   declare aspect: Aspect;
@@ -68,6 +69,8 @@ export class EditorStage extends LitElement {
   declare playing: boolean;
   /** Ids of objects whose LaTeX the server rejected (shown on the in-place editor). */
   declare invalid: string[];
+  /** Files of the project, where pictures find theirs. */
+  declare assets: Asset[];
 
   private resize?: ResizeObserver;
   /** Object being edited in place, on which slide, and the text typed so far. */
@@ -84,6 +87,7 @@ export class EditorStage extends LitElement {
     px: number;
     d0: number;
     scale0: number;
+    scaleMax: number;
     width0: number;
   } | null = null;
   private resizePreview: { id: string; scale?: number; width?: number } | null = null;
@@ -259,7 +263,8 @@ export class EditorStage extends LitElement {
         white-space: normal;
         line-height: 0;
       }
-      .obj.figure img {
+      .obj.figure img,
+      .obj.image img {
         display: block;
         pointer-events: none;
         -webkit-user-drag: none;
@@ -340,6 +345,7 @@ export class EditorStage extends LitElement {
     this.videoTime = 0;
     this.playing = false;
     this.invalid = [];
+    this.assets = [];
   }
 
   private onFigures = () => this.requestUpdate();
@@ -377,7 +383,7 @@ export class EditorStage extends LitElement {
   }
 
   /** A window point as Manim coordinates, kept where the server accepts positions. */
-  private toManim(clientX: number, clientY: number): { x: number; y: number } {
+  toManim(clientX: number, clientY: number): { x: number; y: number } {
     const frameEl = this.renderRoot.querySelector('.frame') as HTMLElement;
     const r = frameEl.getBoundingClientRect();
     const f = frameSize(this.aspect);
@@ -395,7 +401,7 @@ export class EditorStage extends LitElement {
   /** Open the in-place editor on an object; `selectAll` for a new object, so typing replaces the sample. */
   startEditing(id: string, selectAll = false) {
     const obj = this.slide?.objects.find((o) => o.id === id);
-    if (!obj || !this.editable) return;
+    if (!obj || !this.editable || obj.type === 'image') return;
     this.editing = { slideId: this.slide.id, id, value: objectSource(obj) };
     this.inkHint = '';
     this.selectAllOnEdit = selectAll;
@@ -523,6 +529,7 @@ export class EditorStage extends LitElement {
       px: e.clientX,
       d0: Math.max(4, Math.hypot(e.clientX - cx, e.clientY - cy)),
       scale0: obj.scale,
+      scaleMax: maxScale(obj.type),
       width0: obj.type === 'text' ? obj.width : 0,
     };
   }
@@ -536,7 +543,7 @@ export class EditorStage extends LitElement {
       this.resizePreview = { id: r.id, width };
     } else {
       const d = Math.hypot(e.clientX - r.cx, e.clientY - r.cy);
-      const scale = Math.round(Math.min(SCALE_MAX, Math.max(SCALE_MIN, (r.scale0 * d) / r.d0)) * 100) / 100;
+      const scale = Math.round(Math.min(r.scaleMax, Math.max(SCALE_MIN, (r.scale0 * d) / r.d0)) * 100) / 100;
       this.resizePreview = { id: r.id, scale };
     }
     this.requestUpdate();
@@ -726,7 +733,7 @@ export class EditorStage extends LitElement {
     const fb = frame.getBoundingClientRect();
     let out = '';
     for (const obj of this.slide.objects) {
-      const h = stateAt(this.slide, obj, this.time).helper;
+      const h = stateAt(this.slide, obj, this.time, this.aspect).helper;
       if (!h) continue;
       const el = this.renderRoot.querySelector<HTMLElement>(`.obj[data-id="${CSS.escape(obj.id)}"]`);
       if (!el) continue;
@@ -743,13 +750,18 @@ export class EditorStage extends LitElement {
    */
   private ghost(obj: SlideObject, st: ObjState): ObjState | null {
     if (this.playing || this.video) return null;
-    if (st.visible && st.opacity >= 0.35 && st.reveal >= 1 && st.scale >= 0.5) return null;
+    // A picture sliding in or out is shown where it is, as long as its centre is in the frame.
+    const f = frameSize(this.aspect);
+    const inside = Math.abs(obj.position[0] + st.dx) < f.w / 2 && Math.abs(obj.position[1] + st.dy) < f.h / 2;
+    if (st.visible && st.opacity >= 0.35 && st.reveal >= 1 && st.scale >= 0.5 && (st.flip ?? 1) >= 0.5 && (obj.type !== 'image' || inside)) {
+      return null;
+    }
     const active = this.selected.includes(obj.id) || obj.id === this.editing?.id;
-    return { ...st, visible: true, opacity: active ? 0.45 : 0.25, reveal: 1, scale: 1, dx: 0, dy: 0, rotate: 0 };
+    return { ...st, visible: true, opacity: active ? 0.45 : 0.25, reveal: 1, scale: 1, dx: 0, dy: 0, rotate: 0, flip: 1 };
   }
 
   private renderObject(obj: SlideObject) {
-    let st = stateAt(this.slide, obj, this.time);
+    let st = stateAt(this.slide, obj, this.time, this.aspect);
     const ghost = this.ghost(obj, st);
     if (ghost) st = ghost;
     const [x, y] = this.position(obj);
@@ -768,10 +780,10 @@ export class EditorStage extends LitElement {
       `font-size:${size}px`,
       `color:${color}`,
       `opacity:${st.visible ? st.opacity : 0}`,
-      `transform:translate(-50%,-50%) scale(${st.scale}) rotate(${st.rotate}deg)`,
+      `transform:translate(-50%,-50%) scale(${st.scale}) rotate(${st.rotate}deg)${st.flip === undefined || st.flip === 1 ? '' : ` scaleX(${st.flip})`}`,
       `transform-origin:${st.origin}`,
       // Write/Create reveal from the left; no clipping otherwise (scale effects may overflow the box).
-      st.reveal < 1 ? `clip-path:inset(0 ${Math.round((1 - st.reveal) * 1000) / 10}% 0 0)` : 'clip-path:none',
+      st.reveal < 1 ? `clip-path:${cutAway(st.cut ?? 'right', Math.round((1 - st.reveal) * 1000) / 10)}` : 'clip-path:none',
       `visibility:${st.visible ? 'visible' : 'hidden'}`,
       // The render wraps text in a minipage `width` units wide, whatever the scale.
       obj.type === 'text' ? `width:${width * unit}px;text-align:${obj.align}` : '',
@@ -780,6 +792,10 @@ export class EditorStage extends LitElement {
     const down = (e: PointerEvent) => this.onPointerDown(e, obj);
     const dbl = (e: MouseEvent) => this.onDblClick(e, obj);
     const menu = (e: MouseEvent) => this.onContextMenu(e, obj);
+    if (obj.type === 'image') {
+      return html`<div class=${cls} data-id=${obj.id} style=${style}
+        @pointerdown=${down} @dblclick=${dbl} @contextmenu=${menu}>${this.pictureBody(obj, unit * scale)}</div>`;
+    }
     if (obj.type === 'figure') {
       const { body, stale } = this.figureBody(obj, unit * scale);
       return html`<div class="${cls} ${stale ? 'stale' : ''}" data-id=${obj.id} style=${style}
@@ -790,6 +806,17 @@ export class EditorStage extends LitElement {
           @pointerdown=${down} @dblclick=${dbl} @contextmenu=${menu}></div>`
       : html`<div class=${cls} data-id=${obj.id} style=${style}
           @pointerdown=${down} @dblclick=${dbl} @contextmenu=${menu}>${unsafeHTML(textToHtml(obj.text))}</div>`;
+  }
+
+  /** A picture at its render size, or a box while the list of files loads (or when the file is gone). */
+  private pictureBody(obj: ImageObject, pxPerUnit: number) {
+    const asset = this.assets.find((a) => a.id === obj.asset);
+    const side = PICTURE_UNITS * pxPerUnit;
+    if (!asset?.width || !asset.height) {
+      return html`<div class="figure-box" style="width:${side}px;height:${side * 0.6}px">${obj.name || t('image_object')}</div>`;
+    }
+    const k = side / Math.max(asset.width, asset.height);
+    return html`<img src=${asset.url} alt=${obj.name} draggable="false" style="width:${asset.width * k}px;height:${asset.height * k}px" />`;
   }
 
   /** A figure's preview image at its render size, or a box while it loads or when TikZ fails. */
@@ -921,6 +948,12 @@ export class EditorStage extends LitElement {
       </div>
     `;
   }
+}
+
+/** The CSS clip that hides `percent` of an element on one side. */
+function cutAway(side: string, percent: number): string {
+  const cut = (s: string) => (s === side ? `${percent}%` : '0');
+  return `inset(${cut('up')} ${cut('right')} ${cut('down')} ${cut('left')})`;
 }
 
 function helperSvg(h: Helper, x: number, y: number, w: number, hgt: number, frameH: number): string {

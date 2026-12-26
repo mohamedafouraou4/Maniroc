@@ -43,12 +43,25 @@ export interface FigureObject {
   color: string;
 }
 
-export type SlideObject = MathObject | TextObject | FigureObject;
+/** An uploaded picture; at scale 1 its longest side is 4 units. */
+export interface ImageObject {
+  id: string;
+  type: 'image';
+  asset: string;
+  /** The file's name, shown in the timeline. */
+  name: string;
+  position: [number, number];
+  scale: number;
+  /** Common to all objects; a picture does not use it. */
+  color: string;
+}
+
+export type SlideObject = MathObject | TextObject | FigureObject | ImageObject;
 export type ObjectKind = SlideObject['type'];
 
-/** The LaTeX source of an object, whatever its kind. */
+/** The LaTeX source of an object, whatever its kind ('' for a picture). */
 export function objectSource(o: SlideObject): string {
-  return o.type === 'math' ? o.latex : o.type === 'text' ? o.text : o.tikz;
+  return o.type === 'math' ? o.latex : o.type === 'text' ? o.text : o.type === 'figure' ? o.tikz : '';
 }
 
 export interface FigurePreview {
@@ -101,7 +114,12 @@ export interface Asset {
   id: string;
   project_id: string;
   name: string;
+  kind: 'audio' | 'image';
+  /** Seconds, 0 for a picture. */
   duration: number;
+  /** Pixels, 0 for audio. */
+  width: number;
+  height: number;
   size: number;
   created_at: string;
   url: string;
@@ -303,6 +321,8 @@ export const api = {
   assets: (projectId: string) => request<Asset[]>('GET', `/api/projects/${projectId}/assets`),
   uploadAsset: (projectId: string, file: Blob, name: string) =>
     request<Asset>('POST', `/api/projects/${projectId}/assets?name=${encodeURIComponent(name.slice(0, 120))}`, file),
+  uploadImage: (projectId: string, file: Blob, name: string) =>
+    request<Asset>('POST', `/api/projects/${projectId}/images?name=${encodeURIComponent([...name].slice(0, 120).join(''))}`, file),
   deleteAsset: (assetId: string) => request<void>('DELETE', `/api/assets/${assetId}`),
 
   figurePreview: (tikz: string, color: string) => request<FigurePreview>('POST', '/api/latex/figure', { tikz, color }),

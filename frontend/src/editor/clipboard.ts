@@ -4,7 +4,7 @@
 // survives between tabs and projects in the same browser.
 import type { Aspect, AudioClip, Slide, SlideObject, TimelineItem } from '../api';
 import {
-  centreLimits, EASINGS, EFFECTS, MAX_AUDIO_CLIPS, MAX_DURATION, MAX_ITEMS, MAX_OBJECTS, MAX_SLIDE_SECONDS, MAX_SLIDES, MIN_DURATION,
+  centreLimits, maxScale, EASINGS, effectFits, EFFECTS, MAX_AUDIO_CLIPS, MAX_DURATION, MAX_ITEMS, MAX_OBJECTS, MAX_SLIDE_SECONDS, MAX_SLIDES, MIN_DURATION,
   newFigure, newId, newMath, newText, POS_MAX, randomSlideId, shiftRange, SHIFTS, slideIds, TEXT_WIDTH_MAX, TEXT_WIDTH_MIN,
 } from './model';
 
@@ -19,7 +19,7 @@ export type Clip =
 let memory: { text: string; clip: Clip } | null = null;
 
 function plainText(clip: Clip): string {
-  const objectText = (o: SlideObject) => (o.type === 'math' ? `$$${o.latex}$$` : o.type === 'figure' ? o.tikz : o.text);
+  const objectText = (o: SlideObject) => (o.type === 'math' ? `$$${o.latex}$$` : o.type === 'figure' ? o.tikz : o.type === 'text' ? o.text : o.name);
   if (clip.kind === 'objects') return clip.objects.map(objectText).join('\n\n');
   return clip.slides
     .map((s) => [s.title, ...s.objects.map(objectText)].filter(Boolean).join('\n\n'))
@@ -59,7 +59,7 @@ const isList = <T>(x: unknown, max: number, each: (v: unknown) => v is T): x is 
 
 function isObject(o: unknown): o is SlideObject {
   const x = o as SlideObject;
-  if (!x || typeof x !== 'object' || !isId(x.id) || !isColor(x.color) || !inRange(x.scale, 0.1, 5)) return false;
+  if (!x || typeof x !== 'object' || !isId(x.id) || !isColor(x.color) || !inRange(x.scale, 0.1, maxScale(x.type === 'image' ? 'image' : 'text'))) return false;
   if (!Array.isArray(x.position) || x.position.length !== 2 || !x.position.every((v) => inRange(v, -POS_MAX, POS_MAX))) return false;
   switch (x.type) {
     case 'math':
@@ -68,6 +68,8 @@ function isObject(o: unknown): o is SlideObject {
       return isSource(x.text, 2000) && inRange(x.width, TEXT_WIDTH_MIN, TEXT_WIDTH_MAX) && (x.align === 'left' || x.align === 'center');
     case 'figure':
       return isSource(x.tikz, 6000);
+    case 'image':
+      return typeof x.asset === 'string' && /^[0-9a-f]{32}$/.test(x.asset) && typeof x.name === 'string' && fits(x.name, 120);
     default:
       return false;
   }
@@ -140,12 +142,14 @@ function isConsistent(s: Pick<Slide, 'objects' | 'timeline' | 'audio' | 'duratio
   const end = (x: { start: number; duration: number }) => x.start + x.duration;
   const ids = [...s.objects, ...s.timeline, ...s.audio].map((x) => x.id);
   if (new Set(ids).size !== ids.length) return false;
-  const objects = new Set(s.objects.map((o) => o.id));
+  const objects = new Map(s.objects.map((o) => [o.id, o.type]));
   if ([...s.timeline, ...s.audio].some((x) => end(x) > MAX_SLIDE_SECONDS)) return false;
   if (s.duration !== 'auto' && s.timeline.some((a) => end(a) > (s.duration as number) + near)) return false;
   for (const target of new Set(s.timeline.map((a) => a.target))) {
-    if (!objects.has(target)) return false;
+    const type = objects.get(target);
+    if (!type) return false;
     const items = s.timeline.filter((a) => a.target === target).sort((a, b) => a.start - b.start);
+    if (!items.every((a) => effectFits(a.effect, type))) return false;
     for (const [i, a] of items.entries()) {
       const role = EFFECTS[a.effect];
       if (i > 0 && (role === 'in' || a.start < end(items[i - 1]) - near)) return false;
@@ -159,7 +163,7 @@ function isConsistent(s: Pick<Slide, 'objects' | 'timeline' | 'audio' | 'duratio
       if (into != null) return false;
       continue;
     }
-    if (into == null || !objects.has(into) || into === a.target || brought.has(into)) return false;
+    if (into == null || !objects.has(into) || objects.get(into) === 'image' || into === a.target || brought.has(into)) return false;
     brought.add(into);
     if (s.timeline.some((b) => b.target === into && (EFFECTS[b.effect] === 'in' || b.start < end(a) - near))) return false;
   }
@@ -171,7 +175,7 @@ function pick<T extends object>(x: T, keys: string[]): T {
   return Object.fromEntries(Object.entries(x).filter(([k]) => keys.includes(k))) as T;
 }
 const cleanObject = (o: SlideObject) =>
-  pick(o, ['id', 'type', 'position', 'scale', 'color', ...(o.type === 'math' ? ['latex'] : o.type === 'text' ? ['text', 'width', 'align'] : ['tikz'])]);
+  pick(o, ['id', 'type', 'position', 'scale', 'color', ...(o.type === 'math' ? ['latex'] : o.type === 'text' ? ['text', 'width', 'align'] : o.type === 'figure' ? ['tikz'] : ['asset', 'name'])]);
 const cleanItem = (a: TimelineItem): TimelineItem => ({
   ...pick(a, ['id', 'effect', 'target', 'start', 'duration', 'easing']),
   params: pick(a.params, ['color', 'shift', 'scale', 'into']),
@@ -286,18 +290,26 @@ export function pasteObjects(
   return added;
 }
 
-/** Copies of slides with fresh ids; audio clips whose file is not in this project are dropped. */
-export function cloneSlides(slides: Slide[], knownAssets: Set<string>): { slides: Slide[]; droppedAudio: number } {
-  let droppedAudio = 0;
+/** Without the pictures (and their effects) whose file is not in this project. */
+export function withoutForeignPictures<T extends { objects: SlideObject[]; timeline: TimelineItem[] }>(part: T, knownAssets: Set<string>): T {
+  const gone = new Set(part.objects.filter((o) => o.type === 'image' && !knownAssets.has(o.asset)).map((o) => o.id));
+  if (!gone.size) return part;
+  return { ...part, objects: part.objects.filter((o) => !gone.has(o.id)), timeline: part.timeline.filter((a) => !gone.has(a.target)) };
+}
+
+/** Copies of slides with fresh ids; audio clips and pictures whose file is not in this project are dropped. */
+export function cloneSlides(slides: Slide[], knownAssets: Set<string>): { slides: Slide[]; dropped: number } {
+  let dropped = 0;
   const out = slides.map((s) => {
-    const copy = structuredClone(s);
+    const copy = withoutForeignPictures(structuredClone(s), knownAssets);
+    dropped += s.objects.length - copy.objects.length;
     copy.id = randomSlideId();
     const audio = copy.audio.filter((c) => knownAssets.has(c.asset));
-    droppedAudio += copy.audio.length - audio.length;
+    dropped += copy.audio.length - audio.length;
     copy.audio = audio;
     return copy;
   });
-  return { slides: out, droppedAudio };
+  return { slides: out, dropped };
 }
 
 /**

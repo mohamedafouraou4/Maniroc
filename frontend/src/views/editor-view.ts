@@ -34,6 +34,7 @@ import '@spectrum-web-components/icons-workflow/icons/sp-icon-export.js';
 // Spectrum 2 draws only icons it has redrawn (others show as a plain circle): these have S2 versions.
 import '@spectrum-web-components/icons-workflow/icons/sp-icon-shapes.js';
 import '@spectrum-web-components/icons-workflow/icons/sp-icon-text-superscript.js';
+import '@spectrum-web-components/icons-workflow/icons/sp-icon-image.js';
 import '@spectrum-web-components/icons-workflow/icons/sp-icon-import.js';
 import '@spectrum-web-components/icons-workflow/icons/sp-icon-microphone.js';
 import '@spectrum-web-components/icons-workflow/icons/sp-icon-pause.js';
@@ -67,7 +68,7 @@ import {
   type Visibility,
 } from '../api';
 import type { DocEdit } from '../editor/inspector';
-import { cloneSlides, copyObjects, groupShift, memoryClip, objectFromText, pasteObjects, readClip, rememberClip, writeClip, type Clip } from '../editor/clipboard';
+import { cloneSlides, copyObjects, groupShift, memoryClip, objectFromText, pasteObjects, readClip, rememberClip, withoutForeignPictures, writeClip, type Clip } from '../editor/clipboard';
 import type { MenuItems } from '../editor/context-menu';
 import { History } from '../editor/history';
 import type { EditorStage } from '../editor/stage';
@@ -75,8 +76,10 @@ import {
   clampClipDuration,
   clampClipStart,
   clampDuration,
+  clampSlideEnd,
   clampStart,
   clampTrim,
+  centreLimits,
   EFFECTS,
   FIGURE_SAMPLE,
   fitDuration,
@@ -88,6 +91,7 @@ import {
   MAX_SLIDES,
   newClip,
   newFigure,
+  newImage,
   newItem,
   newMath,
   newSlide,
@@ -117,7 +121,7 @@ function signature(doc: ProjectDocument, slide: Slide): string {
 
 /** The entrance an object gets when it is added: formulas are written, figures drawn in code order, text fades in. */
 function entranceFor(kind: ObjectKind): string {
-  return kind === 'text' ? 'FadeIn' : kind === 'figure' ? 'DrawInOrder' : 'Write';
+  return kind === 'text' || kind === 'image' ? 'FadeIn' : kind === 'figure' ? 'DrawInOrder' : 'Write';
 }
 
 function isActive(job: RenderJob | null | undefined): boolean {
@@ -130,6 +134,11 @@ interface EditorToast {
   variant: ToastVariant;
   /** Carries an undo button, so it goes away as soon as another change is the one to undo. */
   undo?: boolean;
+}
+
+/** Picture files carried by a paste or a drop. */
+function imagesIn(data: DataTransfer | null): File[] {
+  return [...(data?.files ?? [])].filter((f) => f.type.startsWith('image/'));
 }
 
 function isTyping(e: Event): boolean {
@@ -160,6 +169,7 @@ export class EditorView extends LitElement {
     loadError: { state: true },
     assets: { state: true },
     uploading: { state: true },
+    addingImages: { state: true },
     recording: { state: true },
     recordElapsed: { state: true },
     exportJob: { state: true },
@@ -191,6 +201,7 @@ export class EditorView extends LitElement {
   declare loadError: string;
   declare assets: Asset[];
   declare uploading: boolean;
+  declare addingImages: boolean;
   declare recording: boolean;
   declare recordElapsed: number;
   declare exportJob: RenderJob | null;
@@ -526,6 +537,7 @@ export class EditorView extends LitElement {
     this.loadError = '';
     this.assets = [];
     this.uploading = false;
+    this.addingImages = false;
     this.recording = false;
     this.recordElapsed = 0;
     this.exportJob = null;
@@ -612,13 +624,25 @@ export class EditorView extends LitElement {
       return;
     }
     const id = this.project.id;
-    const [assets, latest] = await Promise.all([
-      api.assets(id).catch(() => [] as Asset[]),
-      api.latestExport(id).catch(() => null),
+    const here = () => this.project?.id === id; // or another project was opened meanwhile
+    await Promise.all([
+      api.assets(id).then((assets) => {
+        // Files sent while the list was on its way are kept.
+        if (here()) this.assets = [...assets, ...this.assets.filter((a) => !assets.some((b) => b.id === a.id))];
+      }).catch(() => {}),
+      api.latestExport(id).then((latest) => {
+        if (latest && here()) this.trackExport(latest);
+      }).catch(() => {}),
     ]);
-    if (this.project?.id !== id) return; // another project was opened meanwhile
-    this.assets = assets;
-    if (latest) this.trackExport(latest);
+  }
+
+  /** Files of this project: those listed, and those it uses already (the list may still be loading). */
+  private knownAssets(): Set<string> {
+    const used = (this.doc?.slides ?? []).flatMap((s) => [
+      ...s.audio.map((c) => c.asset),
+      ...s.objects.flatMap((o) => (o.type === 'image' ? [o.asset] : [])),
+    ]);
+    return new Set([...this.assets.map((a) => a.id), ...used]);
   }
 
   private get canEdit(): boolean {
@@ -758,7 +782,7 @@ export class EditorView extends LitElement {
       toast(t('too_many_slides', { max: MAX_SLIDES }), 'negative');
       return;
     }
-    const { slides, droppedAudio } = cloneSlides(source, new Set(this.assets.map((a) => a.id)));
+    const { slides, dropped } = cloneSlides(source, this.knownAssets());
     const chosen = new Set(this.chosenSlides().map((s) => s.id));
     const last = this.doc.slides.reduce((m, s, i) => (chosen.has(s.id) ? i : m), this.slideIndex);
     const at = last + 1;
@@ -767,7 +791,7 @@ export class EditorView extends LitElement {
     this.selectedSlides = slides.map((s) => s.id);
     // Pasted LaTeX is checked like typed LaTeX.
     for (const s of slides) for (const o of s.objects) this.checkLatex(s.id, o.id, o.type, objectSource(o));
-    if (droppedAudio) toast(t('paste_audio_dropped'), 'info');
+    if (dropped) toast(t('paste_files_dropped'), 'info');
   }
 
   private moveSlide(by: -1 | 1) {
@@ -944,6 +968,13 @@ export class EditorView extends LitElement {
   private onPaste = (e: ClipboardEvent) => {
     if (this.nativeClipboard(e) || !this.canEdit) return;
     const clip = readClip(e);
+    // A screenshot, or a picture copied elsewhere. Copied text can bring a picture of itself: the text wins.
+    const images = clip ? [] : imagesIn(e.clipboardData);
+    if (images.length) {
+      e.preventDefault();
+      this.addImages(images);
+      return;
+    }
     if (!clip) return;
     e.preventDefault();
     this.paste(clip);
@@ -988,6 +1019,12 @@ export class EditorView extends LitElement {
     if (clip.kind === 'slides') {
       this.insertSlides(clip.slides);
       return;
+    }
+    if (clip.kind === 'objects') {
+      const known = withoutForeignPictures(clip, this.knownAssets());
+      if (known.objects.length < clip.objects.length) toast(t('paste_files_dropped'), 'info');
+      if (!known.objects.length) return;
+      clip = known;
     }
     const aspect = this.doc.settings.aspect;
     const limits = { objects: MAX_OBJECTS, items: MAX_ITEMS };
@@ -1080,7 +1117,7 @@ export class EditorView extends LitElement {
     const n = ids.length;
     const editLabel = obj.type === 'math' ? 'menu_edit_formula' : obj.type === 'figure' ? 'menu_edit_figure' : 'menu_edit_text';
     const edit: MenuItems =
-      n > 1 ? [] : [{ label: t(editLabel), keys: t('key_dblclick'), run: () => this.stage?.startEditing(id) }, null];
+      n > 1 || obj.type === 'image' ? [] : [{ label: t(editLabel), keys: t('key_dblclick'), run: () => this.stage?.startEditing(id) }, null];
     const items: MenuItems = this.canEdit
       ? [
           ...edit,
@@ -1089,6 +1126,13 @@ export class EditorView extends LitElement {
           { label: t('menu_paste'), keys: 'Ctrl+V', run: () => void this.pasteNow() },
           { label: n > 1 ? t('menu_duplicate_objects', { n }) : t('menu_duplicate'), keys: 'Ctrl+D', run: () => this.duplicateSelection() },
           null,
+          ...(n === 1 && this.slide!.objects.some((o) => o.type === 'image')
+            ? [
+                { label: t('to_front'), run: () => this.arrange(id, 'front') },
+                { label: t('to_back'), run: () => this.arrange(id, 'back') },
+                null,
+              ]
+            : []),
           { label: n > 1 ? t('delete_objects', { n }) : t('delete'), keys: t('key_delete'), danger: true,
             run: () => this.deleteObjects(n > 1 ? ids : [id]) },
         ]
@@ -1103,9 +1147,134 @@ export class EditorView extends LitElement {
       { label: t('menu_add_text_here'), keys: t('key_dblclick'), run: () => void this.addAndEdit('text', at) },
       { label: t('menu_add_formula_here'), run: () => void this.addAndEdit('math', at) },
       { label: t('menu_add_figure_here'), run: () => void this.addAndEdit('figure', at) },
+      { label: t('menu_add_image_here'), run: () => this.pickImages(at), disabled: this.addingImages },
       null,
       { label: t('menu_paste_here'), keys: 'Ctrl+V', run: () => void this.pasteNow(at) },
     ]);
+  }
+
+  // ---- pictures ----------------------------------------------------------------
+
+  /** Resolves when every picture chosen so far is on its slide. */
+  private imageQueue: Promise<void> = Promise.resolve();
+  private imageBatches = 0;
+
+  /** Upload pictures and put them on the slide shown now, at the time shown now (the user may move on meanwhile). */
+  private addImages(files: File[], at = { x: 0, y: 0 }) {
+    const project = this.project;
+    const slideId = this.slide?.id;
+    if (!project || !slideId || !this.canEdit) return;
+    const time = Math.min(this.time, MAX_SLIDE_SECONDS - 2);
+    this.imageBatches += 1;
+    this.addingImages = true;
+    this.imageQueue = this.imageQueue
+      .then(() => this.sendImages(files, project.id, slideId, time, at))
+      .catch((e) => toast(errorMessage(e), 'negative'))
+      .then(() => {
+        this.imageBatches -= 1;
+        this.addingImages = this.imageBatches > 0;
+      });
+  }
+
+  private async sendImages(files: File[], projectId: string, slideId: string, time: number, at: { x: number; y: number }) {
+    const failed = new Map<string, string[]>(); // what went wrong -> the files
+    let placed = 0;
+    for (const file of files) {
+      if (this.project?.id !== projectId) return; // another project was opened meanwhile
+      const name = file.name || t('image_object');
+      try {
+        if (file.size > MAX_UPLOAD_BYTES) throw new ApiError(413, 'file_too_large', null);
+        const asset = await api.uploadImage(projectId, file, name);
+        if (this.project?.id !== projectId) return;
+        this.assets = [...this.assets, asset];
+        // Several at once: each a little lower and to the right, so that all can be seen.
+        if (!this.placeImage(slideId, asset, time, { x: at.x + placed * 0.4, y: at.y - placed * 0.4 })) break;
+        placed += 1;
+      } catch (e) {
+        const why = errorMessage(e);
+        failed.set(why, [...(failed.get(why) ?? []), name]);
+      }
+    }
+    for (const [why, names] of failed) toast(files.length > 1 ? `${why} (${names.join(', ')})` : why, 'negative');
+  }
+
+  private placeImage(slideId: string, asset: Asset, time: number, at: { x: number; y: number }): boolean {
+    let id = '';
+    let full = false;
+    this.mutate('', (d) => {
+      const s = d.slides.find((x) => x.id === slideId);
+      if (!s) return;
+      full = s.objects.length >= MAX_OBJECTS || s.timeline.length >= MAX_ITEMS;
+      if (full) return;
+      const obj = newImage(s, asset);
+      const { x, y } = centreLimits(d.settings.aspect);
+      const near = (v: number, limit: number) => Math.round(Math.min(limit, Math.max(-limit, v)) * 10) / 10;
+      obj.position = [near(at.x, x), near(at.y, y)];
+      s.objects.push(obj);
+      s.timeline.push(newItem(s, obj.id, entranceFor('image'), time));
+      id = obj.id;
+    });
+    if (full) toast(t('slide_full'), 'negative');
+    if (id && this.slide?.id === slideId) {
+      if (this.view === 'video') this.view = 'instant';
+      this.focusArea = 'stage';
+      this.selection = { kind: 'object', id };
+    }
+    return !!id;
+  }
+
+  private imagesAt: { x: number; y: number } | undefined;
+
+  private pickImages(at?: { x: number; y: number }) {
+    this.imagesAt = at;
+    (this.renderRoot.querySelector('#image-file') as HTMLInputElement | null)?.click();
+  }
+
+  private onImageFiles(e: Event) {
+    const input = e.target as HTMLInputElement;
+    const files = [...(input.files ?? [])];
+    input.value = '';
+    if (files.length) this.addImages(files, this.imagesAt);
+  }
+
+  /** Pictures dropped on the canvas from the computer land where they are dropped. */
+  private onDragOver(e: DragEvent) {
+    if (!e.dataTransfer?.types.includes('Files')) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = this.canEdit ? 'copy' : 'none';
+  }
+
+  private onDrop(e: DragEvent) {
+    if (!e.dataTransfer?.types.includes('Files')) return;
+    e.preventDefault(); // or the browser would leave the editor to show the file
+    if (!this.canEdit) return;
+    const files = imagesIn(e.dataTransfer);
+    if (files.length) this.addImages(files, this.stage?.toManim(e.clientX, e.clientY));
+    else toast(t('err_image_unreadable'), 'negative');
+  }
+
+  /** Objects are painted in the slide's order: the last one is in front. */
+  private arrange(id: string, to: 'front' | 'back') {
+    this.mutate('', (_d, s) => {
+      const obj = s.objects.find((o) => o.id === id);
+      if (!obj) return;
+      const rest = s.objects.filter((o) => o.id !== id);
+      s.objects = to === 'front' ? [...rest, obj] : [obj, ...rest];
+    });
+  }
+
+  /** The line that ends the slide was moved. */
+  private setSlideEnd(end: number | 'auto', key: string) {
+    if (end !== 'auto' && !Number.isFinite(end)) return;
+    this.mutate(key, (_d, s) => {
+      if (end === 'auto') {
+        s.duration = 'auto';
+        return;
+      }
+      const next = clampSlideEnd(s, end);
+      if (Math.abs(next - slideLength(s)) > 1e-6) s.duration = next;
+    });
+    if (this.time > this.length) this.seek(this.length);
   }
 
   // ---- audio clips -------------------------------------------------------------
@@ -1256,6 +1425,9 @@ export class EditorView extends LitElement {
 
   private async exportVideo() {
     if (!this.project || isActive(this.exportJob)) return;
+    const id = this.project.id;
+    await this.imageQueue; // pictures on their way belong in the video
+    if (this.project?.id !== id || isActive(this.exportJob)) return;
     await this.flushSave();
     if (this.saveState === 'invalid' || this.saveState === 'stale' || this.saveState === 'error') {
       toast(t('fix_before_render'), 'negative');
@@ -1331,6 +1503,7 @@ export class EditorView extends LitElement {
 
   /** Ask the server whether an object's LaTeX is allowed (shortly after the last change). */
   private checkLatex(slideId: string, objectId: string, kind: ObjectKind, value: string) {
+    if (kind === 'image') return;
     const key = `${slideId}:${objectId}`;
     window.clearTimeout(this.checkTimers.get(key));
     this.checkTimers.set(
@@ -1594,7 +1767,9 @@ export class EditorView extends LitElement {
   // ---- rendering ------------------------------------------------------------
 
   private async renderSlide() {
-    const slide = this.slide;
+    const id = this.slide?.id;
+    await this.imageQueue; // pictures on their way belong in the video
+    const slide = this.doc?.slides.find((s) => s.id === id);
     if (!slide || !this.doc) return;
     const sig = signature(this.doc, slide);
     await this.flushSave();
@@ -1805,6 +1980,9 @@ export class EditorView extends LitElement {
         .videoTime=${this.time}
         .playing=${this.playing}
         .invalid=${Object.keys(this.slideLatexErrors(slide))}
+        .assets=${this.assets}
+        @dragover=${this.onDragOver}
+        @drop=${this.onDrop}
         @pointerdown=${this.focusStage}
         @select-object=${(e: CustomEvent<string>) => (this.selection = e.detail ? { kind: 'object', id: e.detail } : null)}
         @toggle-object=${(e: CustomEvent<{ id: string }>) => this.toggleObject(e.detail.id)}
@@ -1902,6 +2080,10 @@ export class EditorView extends LitElement {
             <sp-action-button quiet size="s" ?disabled=${full} @click=${() => void this.addAndEdit('figure')}>
               <sp-icon-shapes slot="icon"></sp-icon-shapes>${t('add_figure')}
             </sp-action-button>
+            <sp-action-button quiet size="s" ?disabled=${full || this.addingImages} @click=${() => this.pickImages()}>
+              <sp-icon-image slot="icon"></sp-icon-image>${this.addingImages ? t('adding_images') : t('add_image')}
+            </sp-action-button>
+            <input id="image-file" type="file" accept="image/*" multiple @change=${this.onImageFiles} />
             <sp-divider size="s" vertical></sp-divider>
             <sp-action-button quiet size="s" ?disabled=${this.uploading || this.recording || slide.audio.length >= MAX_AUDIO_CLIPS}
               @click=${() => this.pickAudio()}>
@@ -1914,7 +2096,7 @@ export class EditorView extends LitElement {
                 ? html`<sp-icon-stop slot="icon"></sp-icon-stop>${t('stop_recording')}`
                 : html`<sp-icon-microphone slot="icon"></sp-icon-microphone>${t('record')}`}
             </sp-action-button>
-            ${this.assets.length
+            ${this.assets.some((a) => a.kind === 'audio')
               ? html`<sp-picker quiet size="s" label=${t('reuse_audio')} .value=${''} ?disabled=${slide.audio.length >= MAX_AUDIO_CLIPS}
                   @change=${(e: Event) => {
                     const picker = e.target as HTMLInputElement;
@@ -1922,7 +2104,7 @@ export class EditorView extends LitElement {
                     picker.value = '';
                     if (asset) this.placeClip(slide.id, asset, this.time);
                   }}>
-                  ${this.assets.map((a) => html`<sp-menu-item value=${a.id}>${a.name} (${formatTime(a.duration)})</sp-menu-item>`)}
+                  ${this.assets.filter((a) => a.kind === 'audio').map((a) => html`<sp-menu-item value=${a.id}>${a.name} (${formatTime(a.duration)})</sp-menu-item>`)}
                 </sp-picker>`
               : nothing}
             <sp-divider size="s" vertical></sp-divider>
@@ -1973,6 +2155,7 @@ export class EditorView extends LitElement {
         @clip-move=${(e: CustomEvent<{ id: string; start: number; key: string }>) => this.moveClip(e.detail.id, e.detail.start, e.detail.key)}
         @clip-resize=${(e: CustomEvent<{ id: string; duration: number; key: string }>) =>
           this.resizeClip(e.detail.id, e.detail.duration, e.detail.key)}
+        @arrange=${(e: CustomEvent<{ id: string; to: 'front' | 'back' }>) => this.arrange(e.detail.id, e.detail.to)}
         @clip-trim=${(e: CustomEvent<{ id: string; trim: number; key: string }>) => this.trimClip(e.detail.id, e.detail.trim, e.detail.key)}
         @delete-clip=${(e: CustomEvent<{ id: string }>) => this.deleteClip(e.detail.id)}
         @edit=${(e: CustomEvent<DocEdit>) => this.mutate(e.detail.key, e.detail.fn)}
@@ -2019,6 +2202,9 @@ export class EditorView extends LitElement {
         @clip-move=${(e: CustomEvent<{ id: string; start: number; key: string }>) => this.moveClip(e.detail.id, e.detail.start, e.detail.key)}
         @clip-resize=${(e: CustomEvent<{ id: string; duration: number; key: string }>) =>
           this.resizeClip(e.detail.id, e.detail.duration, e.detail.key)}
+        .endLabel=${t('slide_end_hint')}
+        @slide-end=${(e: CustomEvent<{ end: number; key: string }>) => this.setSlideEnd(e.detail.end, e.detail.key)}
+        @slide-auto=${() => this.setSlideEnd('auto', '')}
         @seek=${(e: CustomEvent<{ time: number }>) => this.seek(e.detail.time)}
         @select=${(e: CustomEvent<Selection>) => (this.selection = e.detail)}
         @toggle-object=${(e: CustomEvent<{ id: string }>) => this.toggleObject(e.detail.id)}

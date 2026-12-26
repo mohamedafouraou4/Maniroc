@@ -14,14 +14,17 @@ const LABEL_W = 168;
 const RULER_H = 26;
 const ROW_H = 38;
 
-type DragMode = 'move' | 'resize' | 'scrub';
+type DragMode = 'move' | 'resize' | 'scrub' | 'end';
+/** Dragging the end line this close to a side of the timeline scrolls it (pixels). */
+const EDGE_PX = 28;
 
 /**
  * Multi-track timeline: a ruler with the playhead, one row per object and one clip
  * per effect, and an audio track at the bottom.
  *
  * Events: seek {time}, select {kind,id}, item-move {id,start,key}, item-resize {id,duration,key},
- * clip-move {id,start,key}, clip-resize {id,duration,key}
+ * clip-move {id,start,key}, clip-resize {id,duration,key},
+ * slide-end {end,key} (the dashed line that ends the slide was moved), slide-auto (it goes back to automatic)
  */
 export class EditorTimeline extends LitElement {
   static properties = {
@@ -34,6 +37,7 @@ export class EditorTimeline extends LitElement {
     emptyLabel: { type: String },
     audioLabel: { type: String },
     assetLabel: { attribute: false },
+    endLabel: { type: String },
   };
   declare slide: Slide;
   declare time: number;
@@ -44,6 +48,8 @@ export class EditorTimeline extends LitElement {
   declare emptyLabel: string;
   declare audioLabel: string;
   declare assetLabel: (assetId: string) => string;
+  /** What the end line is and does (its name and tooltip). */
+  declare endLabel: string;
 
   private drag: {
     mode: DragMode;
@@ -52,7 +58,10 @@ export class EditorTimeline extends LitElement {
     x0: number;
     v0: number;
     key: string;
+    moved?: boolean;
+    slide: string;
   } | null = null;
+  private pointerX = 0;
 
   static styles = css`
     :host {
@@ -202,6 +211,37 @@ export class EditorTimeline extends LitElement {
       border-left: 1px dashed var(--spectrum-gray-500);
       pointer-events: none;
     }
+    /* Where the end line is taken: beside it in the rows, so the last clip keeps its own edge. */
+    .end-grab {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      width: 10px;
+      cursor: ew-resize;
+      touch-action: none;
+    }
+    .end-flag {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      width: 14px;
+      margin-left: -7px;
+      cursor: ew-resize;
+      touch-action: none;
+      outline: none;
+    }
+    .end-flag::before {
+      content: '';
+      position: absolute;
+      inset: 5px 3px;
+      border-radius: 3px;
+      background: var(--spectrum-gray-600);
+    }
+    .end-flag:hover::before,
+    .end-flag:focus-visible::before,
+    .end-flag.held::before {
+      background: var(--spectrum-accent-visual-color, #4b75ff);
+    }
     .playhead {
       position: absolute;
       top: 0;
@@ -237,6 +277,7 @@ export class EditorTimeline extends LitElement {
     this.emptyLabel = '';
     this.audioLabel = 'Audio';
     this.assetLabel = (id) => id;
+    this.endLabel = '';
   }
 
   private get length(): number {
@@ -264,9 +305,52 @@ export class EditorTimeline extends LitElement {
     if (mode !== 'scrub' && this.readonly) return;
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     const target = item ?? clip;
-    const v0 = mode === 'move' ? target!.start : mode === 'resize' ? target!.duration : 0;
-    this.drag = { mode, item, clip, x0: e.clientX, v0, key: `${mode}:${target?.id ?? ''}:${Date.now()}` };
+    // The end line keeps the distance to the pointer it was taken at.
+    const v0 =
+      mode === 'move' ? target!.start : mode === 'resize' ? target!.duration
+      : mode === 'end' ? slideLength(this.slide) - this.laneTime(e.clientX) : 0;
+    this.drag = { slide: this.slide.id, mode, item, clip, x0: e.clientX, v0, key: `${mode}:${target?.id ?? ''}:${Date.now()}` };
     if (mode === 'scrub') this.emit('seek', { time: this.timeAt(e.clientX) });
+    if (mode === 'end') {
+      this.pointerX = e.clientX;
+      this.requestUpdate();
+      this.scrollWhileHeld();
+    }
+  }
+
+  private laneTime(clientX: number): number {
+    const lane = this.renderRoot.querySelector('.ruler') as HTMLElement;
+    return (clientX - lane.getBoundingClientRect().left) / this.pxPerSec;
+  }
+
+  private moveEnd() {
+    const d = this.drag;
+    if (d?.mode !== 'end' || d.slide !== this.slide?.id) return; // playing on, another slide may be shown now
+    d.moved = true;
+    this.emit('slide-end', { end: snap(this.laneTime(this.pointerX) + d.v0), key: d.key });
+  }
+
+  /** The end line can go further than what is on screen: held near a side, the timeline scrolls under it. */
+  private scrollWhileHeld() {
+    requestAnimationFrame(() => {
+      if (this.drag?.mode !== 'end' || !this.isConnected) return;
+      const r = this.getBoundingClientRect();
+      const by = this.pointerX > r.right - EDGE_PX ? 8 : this.pointerX < r.left + LABEL_W + EDGE_PX ? -8 : 0;
+      if (by && this.drag.moved) {
+        const before = this.scrollLeft;
+        this.scrollLeft += by;
+        if (this.scrollLeft !== before) this.moveEnd();
+      }
+      this.scrollWhileHeld();
+    });
+  }
+
+  private onEndKey(e: KeyboardEvent) {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    e.preventDefault();
+    e.stopPropagation();
+    const step = (e.shiftKey ? 1 : 0.1) * (e.key === 'ArrowLeft' ? -1 : 1);
+    this.emit('slide-end', { end: slideLength(this.slide) + step, key: 'key:end' });
   }
 
   private onMove(e: PointerEvent) {
@@ -274,6 +358,11 @@ export class EditorTimeline extends LitElement {
     if (!d) return;
     if (d.mode === 'scrub') {
       this.emit('seek', { time: this.timeAt(e.clientX) });
+      return;
+    }
+    if (d.mode === 'end') {
+      this.pointerX = e.clientX;
+      if (d.moved || e.clientX !== d.x0) this.moveEnd();
       return;
     }
     const dt = snap((e.clientX - d.x0) / this.pxPerSec);
@@ -285,6 +374,7 @@ export class EditorTimeline extends LitElement {
 
   private endDrag() {
     this.drag = null;
+    this.requestUpdate();
   }
 
   private onLabelClick(e: MouseEvent, obj: SlideObject) {
@@ -357,6 +447,13 @@ export class EditorTimeline extends LitElement {
     </div>`;
   }
 
+  /** Where the end line can be taken in a row; under the clips, since a very short one is drawn wider than its time. */
+  private renderEndGrab(px: number) {
+    if (this.readonly) return nothing;
+    return html`<div class="end-grab" style="left:${px}px" title=${this.endLabel}
+      @pointerdown=${(e: PointerEvent) => this.startDrag(e, 'end')} @dblclick=${() => this.emit('slide-auto', null)}></div>`;
+  }
+
   render() {
     if (!this.slide) return nothing;
     const width = this.length * this.pxPerSec + 40;
@@ -366,6 +463,13 @@ export class EditorTimeline extends LitElement {
         <div class="corner">${formatTime(this.time)}</div>
         <div class="ruler" style="min-width:${width}px" @pointerdown=${(e: PointerEvent) => this.startDrag(e, 'scrub')}>
           ${this.renderRuler()}
+          ${this.readonly
+            ? nothing
+            : html`<div class="end-flag ${this.drag?.mode === 'end' ? 'held' : ''}" style="left:${end}px" title=${this.endLabel}
+                tabindex="0" role="slider" aria-label=${this.endLabel} aria-valuemin="1" aria-valuemax="600"
+                aria-valuenow=${slideLength(this.slide)} aria-valuetext=${formatTime(slideLength(this.slide))}
+                @pointerdown=${(e: PointerEvent) => this.startDrag(e, 'end')} @dblclick=${() => this.emit('slide-auto', null)}
+                @keydown=${this.onEndKey}></div>`}
           <div class="playhead" style="left:${this.time * this.pxPerSec}px"></div>
         </div>
         ${this.slide.objects.length === 0 ? html`<div class="empty">${this.emptyLabel}</div>` : nothing}
@@ -374,10 +478,11 @@ export class EditorTimeline extends LitElement {
           const sel = s?.kind === 'objects' ? s.ids.includes(obj.id) : s?.kind === 'object' && s.id === obj.id;
           return html`
             <div class="label ${sel ? 'selected' : ''}" @click=${(e: MouseEvent) => this.onLabelClick(e, obj)}>
-              <span class="kind">${obj.type === 'math' ? 'ƒ' : obj.type === 'figure' ? '◇' : 'T'}</span>
+              <span class="kind">${obj.type === 'image' ? '▣' : obj.type === 'math' ? 'ƒ' : obj.type === 'figure' ? '◇' : 'T'}</span>
               <span class="name" dir="auto">${objectLabel(obj)}</span>
             </div>
             <div class="row" style="min-width:${width}px" @pointerdown=${(e: PointerEvent) => this.onRowDown(e, obj)}>
+              ${this.renderEndGrab(end)}
               ${this.slide.timeline.filter((a) => a.target === obj.id).map((a) => this.renderClip(a))}
               <div class="end" style="left:${end}px"></div>
               <div class="playhead" style="left:${this.time * this.pxPerSec}px"></div>
@@ -393,6 +498,7 @@ export class EditorTimeline extends LitElement {
           style="min-width:${width}px"
           @pointerdown=${(e: PointerEvent) => this.emit('seek', { time: snap(this.timeAt(e.clientX)) })}
         >
+          ${this.renderEndGrab(end)}
           ${this.slide.audio.map((c) => this.renderAudioClip(c))}
           <div class="end" style="left:${end}px"></div>
           <div class="playhead" style="left:${this.time * this.pxPerSec}px"></div>

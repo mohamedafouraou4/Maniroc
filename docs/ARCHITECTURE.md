@@ -91,7 +91,8 @@ media/ (cached slide renders, audio assets, exports)
 - Positions are `[x, y]` in Manim units (both within ±8). The frame is 14.222 × 8 units in 16:9 and 8 × 14.222 in 9:16.
 - `text` objects are LaTeX text with inline `$…$` math, set in a minipage `width` units wide (whatever the scale).
 - `figure` objects hold one `tikzpicture` (`tikz`, at most 6000 characters; pgfplots `axis` allowed) and a default ink `color`; colours named in the TikZ code are kept. The runtime compiles them on their own (`standalone` with pgf's dvisvgm driver → `latex` → `dvisvgm --no-fonts`), loads the SVG with its own colours and stroke widths, and sizes it like TeX does (1 pt = 0.04981 units, times `scale`). The editor's preview comes from the same compile, through `POST /api/latex/figure` (sandboxed, cached by source and colour, two at a time).
-- Times are in seconds from the slide start. `duration: "auto"` = max(last effect end, last audio clip end, 1 s). A fixed duration is never shorter than the effects.
+- Times are in seconds from the slide start. `duration: "auto"` = max(last effect end, last audio clip end, 1 s). A fixed duration is never shorter than the effects; in the editor it is set by dragging the dashed end line of the timeline (double-click: automatic again).
+- A picture is an object of type `image` that references an uploaded asset (`media/assets/<id>.webp`); at scale 1 its longest side is 4 units. It has its own effects (`schema.PICTURE_EFFECTS`), since most of Manim's draw strokes. Their motion is written twice with the same formulas, for the preview (`frontend/src/editor/pictures.ts`) and the render (`runtime.picture_state`): change both together. The render draws pictures itself, because Manim places images at whole pixels and degrees. On a slide with pictures the order of `objects` is the order from back to front.
 - Audio clips reference an uploaded **asset** (`assets` table, file `media/assets/<id>.m4a`). Clips may overlap; they are mixed.
 - `notes` are the narration script, shown while recording; they are not rendered.
 - Every field is validated with Pydantic before saving or rendering. Unknown fields are rejected. Older documents (with `font` or `language`) are upgraded on read.
@@ -129,6 +130,7 @@ Only the newest draft job per slide, and the newest export per project, is kept:
 
 - **Record:** the browser's `MediaRecorder` records the microphone while the slide plays, so the voice follows the animation. The slide's notes replace the inspector during recording. The recording is uploaded and placed as a clip where recording started.
 - **Upload:** any audio (or video) file FFmpeg can read, up to `MANIROC_MAX_UPLOAD_MB` (50 MB by default) and one hour. Uploads are transcoded in the sandbox to AAC 48 kHz stereo; unreadable or silent-length files are rejected.
+- **Pictures:** any format Pillow reads (not HEIC or SVG), turned in the sandbox into WebP of at most 2560 px, upright and without metadata.
 - Assets belong to a project (max 200) and can be reused on several slides; an asset still used by a clip cannot be deleted.
 - **Clip editing:** move, change length, skip the start of the file (`trim`), volume 0–200 %.
 
