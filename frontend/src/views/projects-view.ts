@@ -256,9 +256,9 @@ export class ProjectsView extends LightElement {
       ${showOwner ? html`<td class="person" data-label=${t('col_owner')}>${p.is_owner ? '' : p.owner_name}</td>` : nothing}
       <td data-label=${t('col_updated')}><time class="measured" datetime=${p.updated_at}>${formatDate(p.updated_at)}</time></td>
       <td class="projects__actions">
-        <a class="btn btn--sm projects__open" href=${`#/projects/${p.id}`}>${t('open')}</a>
+        <a class="btn btn--sm projects__open" href=${`#/projects/${p.id}`} aria-label=${`${t('open')} : ${p.title}`}>${t('open')}</a>
         ${p.is_owner
-          ? html`<button type="button" class="btn btn--sm btn--text projects__delete" @click=${() => this.open('delete', p)}>${t('delete')}</button>`
+          ? html`<button type="button" class="btn btn--sm btn--text projects__delete" aria-label=${`${t('delete')} : ${p.title}`} @click=${() => this.open('delete', p)}>${t('delete')}</button>`
           : nothing}
       </td>
     </tr>`;

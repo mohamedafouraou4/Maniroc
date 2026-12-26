@@ -3,7 +3,10 @@
 // and Maniroc's own JSON (objects with their effects, or whole slides), which
 // survives between tabs and projects in the same browser.
 import type { Aspect, AudioClip, Slide, SlideObject, TimelineItem } from '../api';
-import { centreLimits, newFigure, newId, newMath, newText, POS_MAX, randomSlideId, shiftRange, slideIds } from './model';
+import {
+  centreLimits, EASINGS, EFFECTS, MAX_AUDIO_CLIPS, MAX_DURATION, MAX_ITEMS, MAX_OBJECTS, MAX_SLIDE_SECONDS, MAX_SLIDES, MIN_DURATION,
+  newFigure, newId, newMath, newText, POS_MAX, randomSlideId, shiftRange, SHIFTS, slideIds, TEXT_WIDTH_MAX, TEXT_WIDTH_MIN,
+} from './model';
 
 export const MIME = 'application/x-maniroc+json';
 const VERSION = 1;
@@ -43,23 +46,44 @@ export function writeClip(e: ClipboardEvent, clip: Clip): void {
   memory = { text, clip: structuredClone(clip) };
 }
 
-const isNum = (n: unknown) => typeof n === 'number' && Number.isFinite(n);
+// Pasted content may come from anywhere: it is held to the server's rules (backend/maniroc/schema.py),
+// or the project could no longer be saved. Only what LaTeX is allowed is checked later, like typed LaTeX.
+const isId = (x: unknown): x is string => typeof x === 'string' && /^[A-Za-z0-9_-]{1,32}$/.test(x);
+/** Length in characters, as the server counts (an emoji is one). */
+const fits = (x: string, max: number) => x.length <= max || (x.length <= 2 * max && [...x].length <= max);
+const isSource = (x: unknown, max: number): x is string => typeof x === 'string' && x.length > 0 && fits(x, max);
+const inRange = (n: unknown, lo: number, hi: number): n is number => typeof n === 'number' && n >= lo && n <= hi;
+const isColor = (c: unknown) => typeof c === 'string' && /^#[0-9a-f]{6}$/i.test(c);
+const isList = <T>(x: unknown, max: number, each: (v: unknown) => v is T): x is T[] =>
+  Array.isArray(x) && x.length <= max && x.every(each);
 
-/** A pasted object has every field the editor reads (the server checks the rest on save). */
 function isObject(o: unknown): o is SlideObject {
   const x = o as SlideObject;
-  if (!x || typeof x !== 'object' || typeof x.id !== 'string' || typeof x.color !== 'string' || !isNum(x.scale)) return false;
-  if (!Array.isArray(x.position) || x.position.length !== 2 || !x.position.every(isNum)) return false;
+  if (!x || typeof x !== 'object' || !isId(x.id) || !isColor(x.color) || !inRange(x.scale, 0.1, 5)) return false;
+  if (!Array.isArray(x.position) || x.position.length !== 2 || !x.position.every((v) => inRange(v, -POS_MAX, POS_MAX))) return false;
   switch (x.type) {
     case 'math':
-      return typeof x.latex === 'string';
+      return isSource(x.latex, 2000);
     case 'text':
-      return typeof x.text === 'string' && isNum(x.width) && (x.align === 'left' || x.align === 'center');
+      return isSource(x.text, 2000) && inRange(x.width, TEXT_WIDTH_MIN, TEXT_WIDTH_MAX) && (x.align === 'left' || x.align === 'center');
     case 'figure':
-      return typeof x.tikz === 'string';
+      return isSource(x.tikz, 6000);
     default:
       return false;
   }
+}
+
+function isParams(p: unknown): p is TimelineItem['params'] {
+  const x = p as TimelineItem['params'];
+  return (
+    !!x &&
+    typeof x === 'object' &&
+    !Array.isArray(x) &&
+    (x.color == null || isColor(x.color)) &&
+    (x.shift === undefined || (SHIFTS as readonly string[]).includes(x.shift)) &&
+    (x.scale == null || inRange(x.scale, 0.2, 3)) &&
+    (x.into == null || isId(x.into))
+  );
 }
 
 function isItem(a: unknown): a is TimelineItem {
@@ -67,14 +91,14 @@ function isItem(a: unknown): a is TimelineItem {
   return (
     !!x &&
     typeof x === 'object' &&
-    typeof x.id === 'string' &&
+    isId(x.id) &&
     typeof x.effect === 'string' &&
-    typeof x.target === 'string' &&
-    isNum(x.start) &&
-    isNum(x.duration) &&
-    typeof x.easing === 'string' &&
-    !!x.params &&
-    typeof x.params === 'object'
+    Object.hasOwn(EFFECTS, x.effect) &&
+    isId(x.target) &&
+    inRange(x.start, 0, MAX_SLIDE_SECONDS) &&
+    inRange(x.duration, MIN_DURATION, MAX_DURATION) &&
+    (EASINGS as readonly string[]).includes(x.easing) &&
+    isParams(x.params)
   );
 }
 
@@ -83,12 +107,13 @@ function isClip(c: unknown): c is AudioClip {
   return (
     !!x &&
     typeof x === 'object' &&
-    typeof x.id === 'string' &&
+    isId(x.id) &&
     typeof x.asset === 'string' &&
-    isNum(x.start) &&
-    isNum(x.trim) &&
-    isNum(x.duration) &&
-    isNum(x.volume)
+    /^[0-9a-f]{32}$/.test(x.asset) &&
+    inRange(x.start, 0, MAX_SLIDE_SECONDS) &&
+    inRange(x.trim, 0, 3600) &&
+    inRange(x.duration, MIN_DURATION, MAX_SLIDE_SECONDS) &&
+    inRange(x.volume, 0, 2)
   );
 }
 
@@ -96,14 +121,75 @@ function isSlide(s: unknown): s is Slide {
   const x = s as Slide;
   return (
     !!x &&
-    typeof x.id === 'string' &&
-    Array.isArray(x.objects) &&
-    x.objects.every(isObject) &&
-    Array.isArray(x.timeline) &&
-    x.timeline.every(isItem) &&
-    Array.isArray(x.audio) &&
-    x.audio.every(isClip)
+    isId(x.id) &&
+    typeof x.title === 'string' &&
+    fits(x.title, 200) &&
+    typeof x.notes === 'string' &&
+    fits(x.notes, 5000) &&
+    (x.duration === 'auto' || (inRange(x.duration, 0, MAX_SLIDE_SECONDS) && x.duration > 0)) &&
+    isList(x.objects, MAX_OBJECTS, isObject) &&
+    isList(x.timeline, MAX_ITEMS, isItem) &&
+    isList(x.audio, MAX_AUDIO_CLIPS, isClip) &&
+    isConsistent(x)
   );
+}
+
+/** The rules between the parts of a slide: Slide._consistent on the server. */
+function isConsistent(s: Pick<Slide, 'objects' | 'timeline' | 'audio' | 'duration'>): boolean {
+  const near = 1e-9;
+  const end = (x: { start: number; duration: number }) => x.start + x.duration;
+  const ids = [...s.objects, ...s.timeline, ...s.audio].map((x) => x.id);
+  if (new Set(ids).size !== ids.length) return false;
+  const objects = new Set(s.objects.map((o) => o.id));
+  if ([...s.timeline, ...s.audio].some((x) => end(x) > MAX_SLIDE_SECONDS)) return false;
+  if (s.duration !== 'auto' && s.timeline.some((a) => end(a) > (s.duration as number) + near)) return false;
+  for (const target of new Set(s.timeline.map((a) => a.target))) {
+    if (!objects.has(target)) return false;
+    const items = s.timeline.filter((a) => a.target === target).sort((a, b) => a.start - b.start);
+    for (const [i, a] of items.entries()) {
+      const role = EFFECTS[a.effect];
+      if (i > 0 && (role === 'in' || a.start < end(items[i - 1]) - near)) return false;
+      if (i < items.length - 1 && (role === 'out' || role === 'transform')) return false;
+    }
+  }
+  const brought = new Set<string>();
+  for (const a of s.timeline) {
+    const into = a.params.into;
+    if (EFFECTS[a.effect] !== 'transform') {
+      if (into != null) return false;
+      continue;
+    }
+    if (into == null || !objects.has(into) || into === a.target || brought.has(into)) return false;
+    brought.add(into);
+    if (s.timeline.some((b) => b.target === into && (EFFECTS[b.effect] === 'in' || b.start < end(a) - near))) return false;
+  }
+  return true;
+}
+
+/** Only the fields the server knows: it refuses any other. */
+function pick<T extends object>(x: T, keys: string[]): T {
+  return Object.fromEntries(Object.entries(x).filter(([k]) => keys.includes(k))) as T;
+}
+const cleanObject = (o: SlideObject) =>
+  pick(o, ['id', 'type', 'position', 'scale', 'color', ...(o.type === 'math' ? ['latex'] : o.type === 'text' ? ['text', 'width', 'align'] : ['tikz'])]);
+const cleanItem = (a: TimelineItem): TimelineItem => ({
+  ...pick(a, ['id', 'effect', 'target', 'start', 'duration', 'easing']),
+  params: pick(a.params, ['color', 'shift', 'scale', 'into']),
+});
+const cleanSlide = (s: Slide): Slide => ({
+  ...pick(s, ['id', 'title', 'notes', 'duration']),
+  objects: s.objects.map(cleanObject),
+  timeline: s.timeline.map(cleanItem),
+  audio: s.audio.map((c) => pick(c, ['id', 'asset', 'start', 'trim', 'duration', 'volume'])),
+});
+
+/** The effects that come along with copied objects: none when they do not hold together. */
+function clipTimeline(objects: SlideObject[], raw: unknown): TimelineItem[] {
+  if (!isList(raw, MAX_ITEMS, isItem)) return [];
+  const ids = new Set(objects.map((o) => o.id));
+  // A transform into an object that was not copied stays behind.
+  const timeline = raw.filter((a) => ids.has(a.target) && (a.params.into == null || ids.has(a.params.into))).map(cleanItem);
+  return isConsistent({ objects, timeline, audio: [], duration: 'auto' }) ? timeline : [];
 }
 
 /** What a paste event carries: Maniroc content, plain text, or nothing usable. */
@@ -112,11 +198,12 @@ export function readClip(e: ClipboardEvent): Clip | { kind: 'text'; text: string
   if (raw) {
     try {
       const data = JSON.parse(raw);
-      if (data?.v === VERSION && data.kind === 'objects' && Array.isArray(data.objects) && data.objects.every(isObject)) {
-        return { kind: 'objects', objects: data.objects, timeline: Array.isArray(data.timeline) ? data.timeline.filter(isItem) : [], from: String(data.from ?? '') };
+      if (data?.v === VERSION && data.kind === 'objects' && isList(data.objects, MAX_OBJECTS, isObject)) {
+        const objects = data.objects.map(cleanObject);
+        return { kind: 'objects', objects, timeline: clipTimeline(objects, data.timeline), from: String(data.from ?? '') };
       }
-      if (data?.v === VERSION && data.kind === 'slides' && Array.isArray(data.slides) && data.slides.every(isSlide)) {
-        return { kind: 'slides', slides: data.slides };
+      if (data?.v === VERSION && data.kind === 'slides' && isList(data.slides, MAX_SLIDES, isSlide)) {
+        return { kind: 'slides', slides: data.slides.map(cleanSlide) };
       }
     } catch {
       // not ours after all: fall back to the text
@@ -167,7 +254,10 @@ export function pasteObjects(
   limits: { objects: number; items: number },
 ): string[] | null {
   if (slide.objects.length + clip.objects.length > limits.objects) return null;
-  if (slide.timeline.length + clip.timeline.length > limits.items) return null;
+  // An effect comes along only with its object, a transform only with the object it turns into.
+  const ids = new Set(clip.objects.map((o) => o.id));
+  const timeline = clip.timeline.filter((a) => ids.has(a.target) && (!a.params?.into || ids.has(a.params.into)));
+  if (slide.timeline.length + timeline.length > limits.items) return null;
   // Pasting onto the slide it came from: shift the copy so it does not hide the original.
   const offset = clip.from === slide.id ? 0.4 : 0;
   const shift = groupShift(clip.objects, offset, -offset, aspect);
@@ -184,12 +274,9 @@ export function pasteObjects(
     slide.objects.push(copy);
     added.push(id);
   }
-  for (const a of clip.timeline) {
-    const target = rename.get(a.target);
-    if (!target) continue;
-    // A transform comes along only with the object it turns into.
+  for (const a of timeline) {
+    const target = rename.get(a.target)!;
     const into = a.params?.into ? rename.get(a.params.into) : undefined;
-    if (a.params?.into && !into) continue;
     const id = newId('a', taken);
     taken.push(id);
     const copy = { ...structuredClone(a), id, target };

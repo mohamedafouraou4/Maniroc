@@ -35,7 +35,7 @@ export type DocEdit = { key: string; fn: (doc: ProjectDocument, slide: Slide) =>
 /**
  * Properties panel. Emits:
  *  edit {key, fn}          change the document (fn mutates a draft copy)
- *  latex-input {objectId, value}
+ *  latex-input {objectId, value, step?} (step: not to be merged with typing)
  *  select {kind,id} | null
  *  add-effect {objectId, effect}
  *  delete-object {id}, delete-item {id}, delete-clip {id}
@@ -191,6 +191,7 @@ export class EditorInspector extends LitElement {
     }
   `;
 
+  /** Changes with the same key in quick succession (a slider, arrows in a number) are one undo step; '' is always its own. */
   private edit(key: string, fn: DocEdit['fn']) {
     this.dispatchEvent(new CustomEvent<DocEdit>('edit', { detail: { key, fn } }));
   }
@@ -200,21 +201,21 @@ export class EditorInspector extends LitElement {
   }
 
   private editObject(obj: SlideObject, key: string, fn: (o: SlideObject) => void) {
-    this.edit(`${key}:${obj.id}`, (_doc, slide) => {
+    this.edit(key && `${key}:${obj.id}`, (_doc, slide) => {
       const o = slide.objects.find((x) => x.id === obj.id);
       if (o) fn(o);
     });
   }
 
   private editClip(clip: AudioClip, key: string, fn: (c: AudioClip) => void) {
-    this.edit(`${key}:${clip.id}`, (_doc, slide) => {
+    this.edit(key && `${key}:${clip.id}`, (_doc, slide) => {
       const c = slide.audio.find((x) => x.id === clip.id);
       if (c) fn(c);
     });
   }
 
   private editItem(item: TimelineItem, key: string, fn: (a: TimelineItem) => void) {
-    this.edit(`${key}:${item.id}`, (_doc, slide) => {
+    this.edit(key && `${key}:${item.id}`, (_doc, slide) => {
       const a = slide.timeline.find((x) => x.id === item.id);
       if (a) fn(a);
     });
@@ -261,7 +262,7 @@ export class EditorInspector extends LitElement {
           <sp-field-label for="sd">${t('slide_duration')}</sp-field-label>
           <sp-picker id="sd" label=${t('slide_duration')} .value=${auto ? 'auto' : 'fixed'} ?disabled=${this.readonly}
             @change=${(e: Event) =>
-              this.edit('slide-duration', (_d, sl) => {
+              this.edit('', (_d, sl) => {
                 const end = Math.max(1, lastEnd(sl), audioEnd(sl));
                 sl.duration = this.val(e) === 'auto' ? 'auto' : Math.min(600, Math.ceil(end));
               })}>
@@ -293,7 +294,7 @@ export class EditorInspector extends LitElement {
         <div class="field">
           <sp-field-label for="aspect">${t('format')}</sp-field-label>
           <sp-picker id="aspect" label=${t('format')} .value=${this.doc.settings.aspect} ?disabled=${this.readonly}
-            @change=${(e: Event) => this.edit('aspect', (d) => (d.settings.aspect = this.val(e) as Aspect))}>
+            @change=${(e: Event) => this.edit('', (d) => (d.settings.aspect = this.val(e) as Aspect))}>
             <sp-menu-item value="16:9">${t('format_169')}</sp-menu-item>
             <sp-menu-item value="9:16">${t('format_916')}</sp-menu-item>
           </sp-picker>
@@ -301,7 +302,7 @@ export class EditorInspector extends LitElement {
         </div>
         <div class="field">
           <sp-field-label>${t('background')}</sp-field-label>
-          ${this.swatches(this.doc.settings.background, (c) => this.edit('background', (d) => (d.settings.background = c)), BACKGROUNDS)}
+          ${this.swatches(this.doc.settings.background, (c) => this.edit('', (d) => (d.settings.background = c)), BACKGROUNDS)}
           <p class="hint">${t('background_hint')}</p>
         </div>
       </section>
@@ -326,7 +327,7 @@ export class EditorInspector extends LitElement {
     const ta = field?.shadowRoot?.querySelector('textarea');
     if (!ta) return;
     if (ta.selectionStart === ta.selectionEnd) {
-      if (color) this.editObject(obj, 'color', (o) => (o.color = color));
+      if (color) this.editObject(obj, '', (o) => (o.color = color));
       this.inkHint = color ? '' : t('ink_hint');
       this.requestUpdate();
       return;
@@ -335,7 +336,7 @@ export class EditorInspector extends LitElement {
     this.inkHint = r ? '' : color ? t('ink_cut') : t('ink_hint');
     this.requestUpdate();
     if (!r) return;
-    this.emit('latex-input', { objectId: obj.id, value: r.value });
+    this.emit('latex-input', { objectId: obj.id, value: r.value, step: true });
     // Keep the coloured words selected, to change their colour again.
     void this.updateComplete.then(() => {
       ta.focus();
@@ -396,7 +397,7 @@ export class EditorInspector extends LitElement {
                 <sp-field-label for="align">${t('align')}</sp-field-label>
                 <sp-picker id="align" label=${t('align')} .value=${obj.align} ?disabled=${this.readonly}
                   @change=${(e: Event) =>
-                    this.editObject(obj, 'align', (o) => ((o as typeof obj).align = this.val(e) as 'left' | 'center'))}>
+                    this.editObject(obj, '', (o) => ((o as typeof obj).align = this.val(e) as 'left' | 'center'))}>
                   <sp-menu-item value="center">${t('align_center')}</sp-menu-item>
                   <sp-menu-item value="left">${t('align_left')}</sp-menu-item>
                 </sp-picker>
@@ -417,7 +418,7 @@ export class EditorInspector extends LitElement {
             </div>`}
         <div class="field">
           <sp-field-label>${obj.type === 'figure' ? t('figure_color') : t('color')}</sp-field-label>
-          ${this.swatches(obj.color, (c) => this.editObject(obj, 'color', (o) => (o.color = c)))}
+          ${this.swatches(obj.color, (c) => this.editObject(obj, '', (o) => (o.color = c)))}
           ${obj.type === 'figure' ? html`<p class="hint">${t('figure_color_hint')}</p>` : nothing}
         </div>
         <div class="pair">
@@ -425,13 +426,13 @@ export class EditorInspector extends LitElement {
             <sp-field-label for="px">${t('position_x')}</sp-field-label>
             <sp-number-field id="px" min=${-POS_MAX} max=${POS_MAX} step="0.1" .value=${obj.position[0]} ?disabled=${this.readonly}
               .formatOptions=${{ maximumFractionDigits: 1 }}
-              @change=${(e: Event) => this.editObject(obj, 'pos', (o) => (o.position = [this.num(e), o.position[1]]))}></sp-number-field>
+              @change=${(e: Event) => this.editObject(obj, 'x', (o) => (o.position = [this.num(e), o.position[1]]))}></sp-number-field>
           </div>
           <div class="field">
             <sp-field-label for="py">${t('position_y')}</sp-field-label>
             <sp-number-field id="py" min=${-POS_MAX} max=${POS_MAX} step="0.1" .value=${obj.position[1]} ?disabled=${this.readonly}
               .formatOptions=${{ maximumFractionDigits: 1 }}
-              @change=${(e: Event) => this.editObject(obj, 'pos', (o) => (o.position = [o.position[0], this.num(e)]))}></sp-number-field>
+              @change=${(e: Event) => this.editObject(obj, 'y', (o) => (o.position = [o.position[0], this.num(e)]))}></sp-number-field>
           </div>
         </div>
         <sp-slider label=${t('scale')} min="0.1" max="5" step="0.1" .value=${obj.scale} ?disabled=${this.readonly}
@@ -483,7 +484,7 @@ export class EditorInspector extends LitElement {
         <div class="field">
           <sp-field-label>${t('color')}</sp-field-label>
           ${this.swatches(same ? objs[0].color : '', (c) =>
-            this.edit(`color:${ids.join()}`, (_doc, slide) => {
+            this.edit('', (_doc, slide) => {
               for (const o of slide.objects) if (ids.includes(o.id)) o.color = c;
             }),
           )}
@@ -505,7 +506,7 @@ export class EditorInspector extends LitElement {
         <div class="field">
           <sp-field-label for="ef">${t('effect')}</sp-field-label>
           <sp-picker id="ef" label=${t('effect')} .value=${item.effect} ?disabled=${this.readonly}
-            @change=${(e: Event) => this.editItem(item, 'effect', (a) => (a.effect = this.val(e)))}>
+            @change=${(e: Event) => this.editItem(item, '', (a) => (a.effect = this.val(e)))}>
             ${effectsOf(role).map((name) => html`<sp-menu-item value=${name}>${t(`effect_${name}` as MessageKey)}</sp-menu-item>`)}
           </sp-picker>
         </div>
@@ -528,7 +529,7 @@ export class EditorInspector extends LitElement {
           : html`<div class="field">
               <sp-field-label for="ee">${t('easing')}</sp-field-label>
               <sp-picker id="ee" label=${t('easing')} .value=${item.easing} ?disabled=${this.readonly}
-                @change=${(e: Event) => this.editItem(item, 'easing', (a) => (a.easing = this.val(e)))}>
+                @change=${(e: Event) => this.editItem(item, '', (a) => (a.easing = this.val(e)))}>
                 ${EASINGS.map((name) => html`<sp-menu-item value=${name}>${t(`easing_${name}` as MessageKey)}</sp-menu-item>`)}
               </sp-picker>
             </div>`}
@@ -538,7 +539,7 @@ export class EditorInspector extends LitElement {
               <sp-field-label for="sh">${t('grow_edge')}</sp-field-label>
               <sp-picker id="sh" label=${t('grow_edge')} .value=${(item.params?.shift ?? 'none') === 'none' ? 'down' : item.params.shift}
                 ?disabled=${this.readonly}
-                @change=${(e: Event) => this.editItem(item, 'shift', (a) => (a.params = { ...a.params, shift: this.val(e) }))}>
+                @change=${(e: Event) => this.editItem(item, '', (a) => (a.params = { ...a.params, shift: this.val(e) }))}>
                 ${(['down', 'up', 'left', 'right'] as const).map(
                   (s) => html`<sp-menu-item value=${s}>${t(`edge_${s}` as MessageKey)}</sp-menu-item>`,
                 )}
@@ -548,7 +549,7 @@ export class EditorInspector extends LitElement {
           ? html`<div class="field">
               <sp-field-label for="sh">${t('shift')}</sp-field-label>
               <sp-picker id="sh" label=${t('shift')} .value=${item.params?.shift ?? 'none'} ?disabled=${this.readonly}
-                @change=${(e: Event) => this.editItem(item, 'shift', (a) => (a.params = { ...a.params, shift: this.val(e) }))}>
+                @change=${(e: Event) => this.editItem(item, '', (a) => (a.params = { ...a.params, shift: this.val(e) }))}>
                 ${SHIFTS.map((s) => html`<sp-menu-item value=${s}>${t(`shift_${s}` as MessageKey)}</sp-menu-item>`)}
               </sp-picker>
             </div>`
@@ -557,7 +558,7 @@ export class EditorInspector extends LitElement {
           ? html`<div class="field">
               <sp-field-label>${t('highlight_color')}</sp-field-label>
               ${this.swatches(item.params?.color ?? HIGHLIGHT, (c) =>
-                this.editItem(item, 'hcolor', (a) => (a.params = { ...a.params, color: c })),
+                this.editItem(item, '', (a) => (a.params = { ...a.params, color: c })),
               )}
             </div>`
           : nothing}
@@ -582,7 +583,7 @@ export class EditorInspector extends LitElement {
       <sp-field-label for="into">${t('transform_into')}</sp-field-label>
       <sp-picker id="into" label=${t('transform_into')} .value=${item.params?.into ?? ''} ?disabled=${this.readonly}
         @change=${(e: Event) =>
-          this.edit(`into:${item.id}`, (_doc, slide) => {
+          this.edit('', (_doc, slide) => {
             const a = slide.timeline.find((x) => x.id === item.id);
             if (a) setTransformInto(slide, a, this.val(e));
           })}>

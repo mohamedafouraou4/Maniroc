@@ -1,5 +1,7 @@
 import { html, LitElement, nothing } from 'lit';
+import { ApiError } from '../api';
 import { t } from '../i18n';
+import { toast } from '../notify';
 import './dot-field';
 
 /**
@@ -67,11 +69,45 @@ interface FieldOptions {
   readonly?: boolean;
   autofocus?: boolean;
   mono?: boolean;
+  /** What is wrong with the value, shown under the field. */
+  error?: string;
+}
+
+/** Ids of the lines that describe a field (its helper, its error). */
+function describedBy(o: FieldOptions) {
+  return [o.helper && `${o.id}-help`, o.error && `${o.id}-error`].filter(Boolean).join(' ') || nothing;
+}
+
+function fieldError(o: FieldOptions) {
+  return o.error ? html`<p class="form-error" id=${`${o.id}-error`}>${o.error}</p>` : nothing;
+}
+
+/** What is wrong with the e-mail typed in a field, if anything. */
+export function emailError(input: HTMLInputElement): string {
+  if (!input.value.trim()) return t('err_email_required');
+  return input.validity.typeMismatch ? t('err_email_malformed') : '';
+}
+
+/** After a refused submit: move to the first field to correct, which also reads its error out. */
+export async function focusInvalid(view: LitElement) {
+  await view.updateComplete;
+  const field = view.renderRoot.querySelector('[aria-invalid="true"]') as HTMLElement | null;
+  field?.blur(); // already there (submitted with Enter): come back, so that the error is read out
+  field?.focus();
+}
+
+/** Why an invitation or reset link could not be checked: the link itself, or the connection or server. */
+export function linkProblem(e: unknown): 'invalid' | 'failed' {
+  return e instanceof ApiError && (e.code === 'invite_invalid' || e.code === 'reset_invalid') ? 'invalid' : 'failed';
+}
+
+export function linkFailed(retry: () => void) {
+  return html`<p class="form-error" role="alert">${t('link_check_failed')}</p>
+    <button type="button" class="btn btn--block" @click=${retry}>${t('try_again')}</button>`;
 }
 
 /** A labelled text input, with an optional helper line below it. */
 export function textField(o: FieldOptions) {
-  const help = o.helper ? `${o.id}-help` : undefined;
   return html`<div class="field">
     <label class="field__label" for=${o.id}>${o.label}</label>
     <input
@@ -83,9 +119,11 @@ export function textField(o: FieldOptions) {
       .value=${o.value ?? ''}
       ?readonly=${o.readonly ?? false}
       ?autofocus=${o.autofocus ?? false}
-      aria-describedby=${help ?? nothing}
+      aria-invalid=${o.error ? 'true' : nothing}
+      aria-describedby=${describedBy(o)}
     />
-    ${o.helper ? html`<p class="field__help" id=${help}>${o.helper}</p>` : nothing}
+    ${o.helper ? html`<p class="field__help" id=${`${o.id}-help`}>${o.helper}</p>` : nothing}
+    ${fieldError(o)}
   </div>`;
 }
 
@@ -104,7 +142,6 @@ function togglePassword(e: Event) {
 
 /** A password input with a button that shows what was typed. */
 export function passwordField(o: FieldOptions) {
-  const help = o.helper ? `${o.id}-help` : undefined;
   return html`<div class="field">
     <label class="field__label" for=${o.id}>${o.label}</label>
     <div class="field__wrap">
@@ -114,27 +151,42 @@ export function passwordField(o: FieldOptions) {
         name=${o.id}
         type="password"
         autocomplete=${o.autocomplete ?? 'current-password'}
-        aria-describedby=${help ?? nothing}
+        aria-invalid=${o.error ? 'true' : nothing}
+        aria-describedby=${describedBy(o)}
       />
       <button type="button" class="field__action swap" aria-controls=${o.id} @click=${togglePassword}>
         <span class="swap__off">${t('show_password')}</span><span class="swap__on">${t('hide_password')}</span>
       </button>
     </div>
-    ${o.helper ? html`<p class="field__help" id=${help}>${o.helper}</p>` : nothing}
+    ${o.helper ? html`<p class="field__help" id=${`${o.id}-help`}>${o.helper}</p>` : nothing}
+    ${fieldError(o)}
   </div>`;
 }
+
+/** When each copy button goes back to its first label. */
+const copyTimers = new WeakMap<HTMLElement, number>();
 
 /** Copies `text`; the button's own label says it worked, for 2.5 s (an attribute swaps the label). */
 async function copyFrom(e: Event, text: string) {
   const button = e.currentTarget as HTMLButtonElement;
+  const status = button.parentElement?.querySelector('[role="status"]');
+  const reset = () => {
+    window.clearTimeout(copyTimers.get(button));
+    delete button.dataset.copied;
+    if (status) status.textContent = '';
+  };
   try {
     await navigator.clipboard.writeText(text);
+    reset();
     button.dataset.copied = '';
-    setTimeout(() => delete button.dataset.copied, 2500);
+    if (status) status.textContent = t('copied');
+    copyTimers.set(button, window.setTimeout(reset, 2500));
   } catch {
+    reset();
     // Clipboard blocked (insecure context): select the link so it can be copied by hand.
     const code = button.parentElement?.querySelector('code');
     if (code) getSelection()?.selectAllChildren(code);
+    toast(t('copy_failed'), 'info');
   }
 }
 
@@ -145,6 +197,7 @@ export function copyLink(text: string) {
     <button type="button" class="btn btn--sm swap" @click=${(e: Event) => copyFrom(e, text)}>
       <span class="swap__off">${t('copy')}</span><span class="swap__on">${t('copied')}</span>
     </button>
+    <span class="visually-hidden" role="status"></span>
   </div>`;
 }
 

@@ -96,7 +96,7 @@ export class DotField extends HTMLElement {
   }
 
   private get shapes(): string[] {
-    const symbols = (this.getAttribute('shapes') ?? 'integral').split(' ').filter((s) => s in SHAPES);
+    const symbols = (this.getAttribute('shapes') ?? 'integral').split(' ').filter((s) => Object.hasOwn(SHAPES, s));
     return this.image ? [PICTURE, ...symbols] : symbols;
   }
 
@@ -116,7 +116,12 @@ export class DotField extends HTMLElement {
     });
   }
 
-  private onMotionChange = () => this.layout();
+  private onMotionChange = () => {
+    this.pointer.over = false;
+    this.pointer.pull = 0; // reduced motion: no opening left around the pointer
+    [this.pointer.x, this.pointer.y] = [this.pointer.tx, this.pointer.ty];
+    this.layout();
+  };
 
   private onMove = (e: PointerEvent) => {
     if (this.still.matches) return;
@@ -148,6 +153,7 @@ export class DotField extends HTMLElement {
     if (!w || !h) return;
     if (this.image && !this.image.naturalWidth) return; // laid out once the picture is here
     const first = this.dots.length === 0;
+    this.toggleAttribute('data-ready', true); // from here on the field draws its own pointer
     const ratio = Math.min(devicePixelRatio || 1, 2);
     this.canvas.width = Math.round(w * ratio);
     this.canvas.height = Math.round(h * ratio);

@@ -41,7 +41,7 @@ const SNAP_PX = 6;
  *
  * Events: select-object (id), toggle-object {id}, move-objects [{id,x,y}], resize-object {id,scale?,width?},
  * object-menu {id,clientX,clientY}, stage-menu {x,y,clientX,clientY}, add-text-at {x,y},
- * latex-input {objectId,value}, edit-done {id,empty}.
+ * latex-input {objectId,value,step?} (step: not to be merged with typing), edit-done {id,empty}.
  */
 export class EditorStage extends LitElement {
   static properties = {
@@ -75,6 +75,8 @@ export class EditorStage extends LitElement {
   private selectAllOnEdit = false;
   private box: Box | null = null;
   private resizeDrag: {
+    pointer: number; // the finger or mouse that started it: the others are ignored
+    slide: string;
     id: string;
     handle: Handle;
     cx: number;
@@ -87,7 +89,7 @@ export class EditorStage extends LitElement {
   private resizePreview: { id: string; scale?: number; width?: number } | null = null;
   private frameHeight = 360;
   /** The object held, and every object that moves with it (itself included) with where each one started. */
-  private drag: { id: string; from: Map<string, [number, number]>; px: number; py: number; moved: boolean } | null = null;
+  private drag: { pointer: number; slide: string; id: string; from: Map<string, [number, number]>; px: number; py: number; moved: boolean } | null = null;
   /** A short message under the inline editor's colours (selection that cannot be coloured...). */
   private inkHint = '';
   /** Alignment lines shown while dragging (Manim units): where the object snapped. */
@@ -416,11 +418,13 @@ export class EditorStage extends LitElement {
     this.inkHint = '';
     // An empty object is not valid: keep the last text until something is typed (or delete it on close).
     if (value.trim()) {
-      this.dispatchEvent(new CustomEvent('latex-input', { detail: { objectId: this.editing.id, value } }));
+      this.dispatchEvent(new CustomEvent('latex-input', { detail: { objectId: this.editing.id, value, step: this.inking } }));
     }
   }
 
   /** A colour button of the inline editor: the selected words, or the whole object when nothing is selected. */
+  private inking = false;
+
   private inkSelection(obj: SlideObject, color: string | null) {
     const ta = this.renderRoot.querySelector<HTMLTextAreaElement>('.inline-edit textarea');
     if (!ta || !this.editing) return;
@@ -439,7 +443,9 @@ export class EditorStage extends LitElement {
     this.inkHint = '';
     ta.value = r.value;
     ta.setSelectionRange(r.start, r.end);
-    ta.dispatchEvent(new Event('input')); // the same path as typing
+    this.inking = true;
+    ta.dispatchEvent(new Event('input')); // the same path as typing, as an undo step of its own
+    this.inking = false;
     ta.focus();
   }
 
@@ -457,6 +463,8 @@ export class EditorStage extends LitElement {
     if (ed && (!this.editable || this.slide?.id !== ed.slideId || !this.slide.objects.some((o) => o.id === ed.id))) {
       this.editing = null;
     }
+    const held = this.resizeDrag ?? this.drag;
+    if (held && (!this.editable || this.slide?.id !== held.slide)) this.cancelDrag();
   }
 
   // ---- pointer ------------------------------------------------------------------
@@ -500,11 +508,14 @@ export class EditorStage extends LitElement {
     const frameEl = this.renderRoot.querySelector('.frame') as HTMLElement;
     if (!obj || !this.box || e.button !== 0) return;
     e.stopPropagation();
+    if (this.drag || this.resizeDrag) return;
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     const fr = frameEl.getBoundingClientRect();
     const cx = fr.left + this.box.l + this.box.w / 2;
     const cy = fr.top + this.box.t + this.box.h / 2;
     this.resizeDrag = {
+      pointer: e.pointerId,
+      slide: this.slide.id,
       id: obj.id,
       handle,
       cx,
@@ -533,6 +544,7 @@ export class EditorStage extends LitElement {
 
   private onPointerDown(e: PointerEvent, obj: SlideObject) {
     e.stopPropagation();
+    if (this.drag || this.resizeDrag) return; // a second finger
     const toggle = e.button === 0 && (e.ctrlKey || e.metaKey);
     if (this.editing && (toggle || this.editing.id !== obj.id)) this.finishEditing();
     if (toggle) {
@@ -547,6 +559,8 @@ export class EditorStage extends LitElement {
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     const moving = group ? this.slide.objects.filter((o) => this.selected.includes(o.id)) : [obj];
     this.drag = {
+      pointer: e.pointerId,
+      slide: this.slide.id,
       id: obj.id,
       from: new Map(moving.map((o) => [o.id, [...o.position]])),
       px: e.clientX,
@@ -555,7 +569,14 @@ export class EditorStage extends LitElement {
     };
   }
 
+  /** This pointer is not the one that drags or resizes. */
+  private foreign(e: PointerEvent): boolean {
+    const held = this.resizeDrag ?? this.drag;
+    return !!held && held.pointer !== e.pointerId;
+  }
+
   private onPointerMove(e: PointerEvent) {
+    if (this.foreign(e)) return;
     if (this.resizeDrag) {
       this.onResizeMove(e);
       return;
@@ -618,18 +639,26 @@ export class EditorStage extends LitElement {
   }
 
   private onPointerUp(e: PointerEvent) {
+    if (this.foreign(e)) return;
     if (this.resizeDrag) {
       if (this.resizePreview) this.dispatchEvent(new CustomEvent('resize-object', { detail: { ...this.resizePreview } }));
-      this.resizeDrag = null;
-      this.resizePreview = null;
-      this.requestUpdate();
-      return;
-    }
-    if (this.drag?.moved && this.dragPos) {
+    } else if (this.drag?.moved && this.dragPos) {
       this.dispatchEvent(new CustomEvent('move-objects', { detail: [...this.dragPos].map(([id, [x, y]]) => ({ id, x, y })) }));
-    } else if (this.drag && !this.drag.moved && this.drag.from.size > 1 && e.type === 'pointerup') {
+    } else if (this.drag && !this.drag.moved && this.drag.from.size > 1) {
       this.dispatchEvent(new CustomEvent('select-object', { detail: this.drag.id }));
     }
+    this.cancelDrag();
+  }
+
+  /** Cancelled or taken away. After a normal release nothing is held any more: this changes nothing. */
+  private onPointerLost(e: PointerEvent) {
+    if ((this.drag || this.resizeDrag) && !this.foreign(e)) this.cancelDrag();
+  }
+
+  /** Ends a drag or a resize, dropping what was not applied (the system took the pointer away). */
+  private cancelDrag() {
+    this.resizeDrag = null;
+    this.resizePreview = null;
     this.drag = null;
     this.dragPos = null;
     this.guides = { x: [], y: [] };
@@ -873,9 +902,10 @@ export class EditorStage extends LitElement {
         style="background:${this.background}"
         @pointermove=${this.onPointerMove}
         @pointerup=${this.onPointerUp}
-        @pointercancel=${this.onPointerUp}
+        @pointercancel=${this.onPointerLost}
+        @lostpointercapture=${this.onPointerLost}
         @pointerdown=${(e: PointerEvent) => {
-          if (e.button !== 0) return;
+          if (e.button !== 0 || this.drag || this.resizeDrag) return;
           if (this.editing) this.finishEditing();
           if (e.ctrlKey || e.metaKey) return; // a Ctrl+click that missed keeps the selection
           this.dispatchEvent(new CustomEvent('select-object', { detail: '' }));

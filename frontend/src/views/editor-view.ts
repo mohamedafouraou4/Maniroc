@@ -82,14 +82,17 @@ import {
   fitDuration,
   formatTime,
   MAX_AUDIO_CLIPS,
+  MAX_ITEMS,
+  MAX_OBJECTS,
   MAX_SLIDE_SECONDS,
+  MAX_SLIDES,
   newClip,
   newFigure,
-  setTransformInto,
   newItem,
   newMath,
   newSlide,
   newText,
+  setTransformInto,
   slideLength,
 } from '../editor/model';
 import { objectSelection, type Selection } from '../editor/timeline';
@@ -99,9 +102,6 @@ import { errorMessage, toast, type ToastVariant } from '../notify';
 const SAVE_DELAY_MS = 800;
 const CHECK_DELAY_MS = 300;
 const POLL_MS = 1000;
-const MAX_OBJECTS = 50;
-const MAX_ITEMS = 200;
-const MAX_SLIDES = 100;
 const ZOOMS = [20, 40, 60, 80, 120, 160, 240, 320];
 const EXPORT_POLL_MS = 1500;
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024; // the server's default limit (MANIROC_MAX_UPLOAD_MB)
@@ -470,6 +470,11 @@ export class EditorView extends LitElement {
       background: #ff4d4d;
       animation: blink 1s steps(2, start) infinite;
     }
+    @media (prefers-reduced-motion: reduce) {
+      .recorder .dot {
+        animation: none;
+      }
+    }
     @keyframes blink {
       to {
         visibility: hidden;
@@ -627,7 +632,8 @@ export class EditorView extends LitElement {
   // ---- editing --------------------------------------------------------------
 
   /**
-   * Change the document through a draft copy; edits with the same key merge into one undo step.
+   * Change the document through a draft copy; edits with the same key (typing, dragging a
+   * value) merge into one undo step. An empty key never merges: each deletion, paste or move is its own step.
    * When nothing changed in the end: no undo step, no save, and the undo message stays.
    */
   private mutate(key: string, fn: (doc: ProjectDocument, slide: Slide) => void) {
@@ -638,7 +644,7 @@ export class EditorView extends LitElement {
     fn(next, slide);
     for (const s of next.slides) fitDuration(s);
     if (JSON.stringify(next) === JSON.stringify(prev)) return;
-    this.history.record(prev, key);
+    this.history.record(prev, key && `${slide?.id}:${key}`); // objects of two slides may share an id
     this.dropUndoToasts();
     this.doc = next;
     this.scheduleSave();
@@ -736,17 +742,17 @@ export class EditorView extends LitElement {
   private addSlide() {
     if (!this.doc || this.doc.slides.length >= MAX_SLIDES || this.lockedByRecording()) return;
     const at = this.slideIndex + 1;
-    this.mutate('add-slide', (d) => d.slides.splice(at, 0, newSlide()));
+    this.mutate('', (d) => d.slides.splice(at, 0, newSlide()));
     this.selectSlide(at);
   }
 
   private duplicateSlide() {
     if (!this.doc) return;
-    this.insertSlides(this.chosenSlides(), 'dup-slide');
+    this.insertSlides(this.chosenSlides());
   }
 
   /** Put copies of slides after the last selected one and select them. */
-  private insertSlides(source: Slide[], key: string) {
+  private insertSlides(source: Slide[]) {
     if (!this.doc || !this.canEdit || !source.length || this.lockedByRecording()) return;
     if (this.doc.slides.length + source.length > MAX_SLIDES) {
       toast(t('too_many_slides', { max: MAX_SLIDES }), 'negative');
@@ -756,9 +762,11 @@ export class EditorView extends LitElement {
     const chosen = new Set(this.chosenSlides().map((s) => s.id));
     const last = this.doc.slides.reduce((m, s, i) => (chosen.has(s.id) ? i : m), this.slideIndex);
     const at = last + 1;
-    this.mutate(key, (d) => d.slides.splice(at, 0, ...slides));
+    this.mutate('', (d) => d.slides.splice(at, 0, ...slides));
     this.selectSlide(at);
     this.selectedSlides = slides.map((s) => s.id);
+    // Pasted LaTeX is checked like typed LaTeX.
+    for (const s of slides) for (const o of s.objects) this.checkLatex(s.id, o.id, o.type, objectSource(o));
     if (droppedAudio) toast(t('paste_audio_dropped'), 'info');
   }
 
@@ -766,7 +774,7 @@ export class EditorView extends LitElement {
     const from = this.slideIndex;
     const to = from + by;
     if (!this.doc || to < 0 || to >= this.doc.slides.length || this.lockedByRecording()) return;
-    this.mutate('move-slide', (d) => {
+    this.mutate('', (d) => {
       const [s] = d.slides.splice(from, 1);
       d.slides.splice(to, 0, s);
     });
@@ -783,7 +791,6 @@ export class EditorView extends LitElement {
     }
     const first = this.doc.slides.findIndex((s) => gone.has(s.id));
     const before = this.doc;
-    // No merge key: slides deleted one after the other come back one at a time.
     this.mutate('', (d) => {
       d.slides = d.slides.filter((s) => !gone.has(s.id));
     });
@@ -803,7 +810,7 @@ export class EditorView extends LitElement {
     }
     const time = Math.min(this.time, MAX_SLIDE_SECONDS - 2);
     let id = '';
-    this.mutate(`add-${kind}`, (_d, s) => {
+    this.mutate('', (_d, s) => {
       const obj =
         kind === 'math' ? newMath(s, sample) : kind === 'figure' ? newFigure(s, sample) : newText(s, this.doc!.settings.aspect, sample);
       if (at) obj.position = [at.x, at.y];
@@ -855,7 +862,7 @@ export class EditorView extends LitElement {
     if (!slide || slide.timeline.length >= MAX_ITEMS || !(effect in EFFECTS)) return;
     const at = Math.min(this.time, MAX_SLIDE_SECONDS - 2);
     let id = '';
-    this.mutate('add-effect', (_d, s) => {
+    this.mutate('', (_d, s) => {
       const item = newItem(s, objectId, effect, at);
       if (item.start + item.duration > MAX_SLIDE_SECONDS) return;
       if (EFFECTS[effect] === 'transform' && !item.params.into) return; // nothing it could become
@@ -874,7 +881,7 @@ export class EditorView extends LitElement {
     const slideId = this.slide?.id;
     const gone = new Set(ids);
     if (gone.size) {
-      this.mutate('delete-object', (_d, s) => {
+      this.mutate('', (_d, s) => {
         s.objects = s.objects.filter((o) => !gone.has(o.id));
         // Their effects go, and so do the transforms that turned another object into one of them.
         s.timeline = s.timeline.filter((a) => !gone.has(a.target) && !(a.params?.into && gone.has(a.params.into)));
@@ -887,7 +894,7 @@ export class EditorView extends LitElement {
 
   private deleteItem(id: string) {
     const target = this.slide?.timeline.find((a) => a.id === id)?.target;
-    this.mutate('delete-item', (_d, s) => {
+    this.mutate('', (_d, s) => {
       s.timeline = s.timeline.filter((a) => a.id !== id);
     });
     this.selection = target ? { kind: 'object', id: target } : null;
@@ -979,14 +986,14 @@ export class EditorView extends LitElement {
     const slide = this.slide;
     if (!slide || !this.doc) return;
     if (clip.kind === 'slides') {
-      this.insertSlides(clip.slides, 'paste-slides');
+      this.insertSlides(clip.slides);
       return;
     }
     const aspect = this.doc.settings.aspect;
     const limits = { objects: MAX_OBJECTS, items: MAX_ITEMS };
     let added: string[] | null = null;
     const time = Math.min(this.time, MAX_SLIDE_SECONDS - 2);
-    this.mutate('paste', (_d, s) => {
+    this.mutate('', (_d, s) => {
       if (clip.kind === 'text') {
         if (s.objects.length >= limits.objects || s.timeline.length >= limits.items) return;
         const obj = objectFromText(s, aspect, clip.text);
@@ -1135,7 +1142,7 @@ export class EditorView extends LitElement {
   }
 
   private deleteClip(id: string) {
-    this.mutate('delete-clip', (_d, s) => {
+    this.mutate('', (_d, s) => {
       s.audio = s.audio.filter((c) => c.id !== id);
     });
     this.selection = null;
@@ -1145,7 +1152,7 @@ export class EditorView extends LitElement {
   /** Place an audio file of the project on a slide (by id: the user may have moved on). */
   private placeClip(slideId: string, asset: Asset, at: number) {
     let id = '';
-    this.mutate('add-clip', (d) => {
+    this.mutate('', (d) => {
       const s = d.slides.find((x) => x.id === slideId);
       if (!s || s.audio.length >= MAX_AUDIO_CLIPS) return;
       const clip = newClip(s, asset.id, asset.duration, at);
@@ -1309,11 +1316,11 @@ export class EditorView extends LitElement {
   }
 
   /** Formula or text source typed in the inspector: apply it, then check it on the server. */
-  private onLatexInput(objectId: string, value: string) {
+  private onLatexInput(objectId: string, value: string, step = false) {
     const slideId = this.slide?.id;
     const kind = this.slide?.objects.find((x) => x.id === objectId)?.type;
     if (!slideId || !kind) return;
-    this.mutate(`latex:${slideId}:${objectId}`, (_d, s) => {
+    this.mutate(step ? '' : `latex:${objectId}`, (_d, s) => {
       const o = s.objects.find((x) => x.id === objectId);
       if (o?.type === 'math') o.latex = value;
       else if (o?.type === 'text') o.text = value;
@@ -1336,7 +1343,8 @@ export class EditorView extends LitElement {
         };
         try {
           const { errors } = await api.checkLatex(value, kind);
-          if (current() !== value) return; // a newer edit superseded this check
+          // A newer edit superseded this check. An object that is gone may come back (redo): keep its result.
+          if (![value, undefined].includes(current())) return;
           this.latexErrors = { ...this.latexErrors, [key]: { source: value, errors } };
           if (errors.length === 0 && this.saveState === 'invalid') this.scheduleSave();
         } catch {
@@ -1801,13 +1809,14 @@ export class EditorView extends LitElement {
         @select-object=${(e: CustomEvent<string>) => (this.selection = e.detail ? { kind: 'object', id: e.detail } : null)}
         @toggle-object=${(e: CustomEvent<{ id: string }>) => this.toggleObject(e.detail.id)}
         @resize-object=${(e: CustomEvent<{ id: string; scale?: number; width?: number }>) =>
-          this.mutate(`size:${e.detail.id}`, (_d, s) => {
+          this.mutate('', (_d, s) => {
             const o = s.objects.find((x) => x.id === e.detail.id);
             if (!o) return;
             if (e.detail.scale !== undefined) o.scale = e.detail.scale;
             if (e.detail.width !== undefined && o.type === 'text') o.width = e.detail.width;
           })}
-        @latex-input=${(e: CustomEvent<{ objectId: string; value: string }>) => this.onLatexInput(e.detail.objectId, e.detail.value)}
+        @latex-input=${(e: CustomEvent<{ objectId: string; value: string; step?: boolean }>) =>
+          this.onLatexInput(e.detail.objectId, e.detail.value, e.detail.step)}
         @edit-done=${(e: CustomEvent<{ id: string; empty: boolean }>) => e.detail.empty && this.deleteObjects([e.detail.id])}
         @add-text-at=${(e: CustomEvent<{ x: number; y: number }>) => void this.addAndEdit('text', e.detail)}
         @object-menu=${(e: CustomEvent<{ id: string; clientX: number; clientY: number }>) =>
@@ -1815,14 +1824,14 @@ export class EditorView extends LitElement {
         @stage-menu=${(e: CustomEvent<{ x: number; y: number; clientX: number; clientY: number }>) =>
           this.stageMenu({ x: e.detail.x, y: e.detail.y }, e.detail.clientX, e.detail.clientY)}
         @move-objects=${(e: CustomEvent<{ id: string; x: number; y: number }[]>) =>
-          this.mutate(`pos:${e.detail.map((m) => m.id).join()}`, (_d, s) => {
+          this.mutate('', (_d, s) => {
             for (const m of e.detail) {
               const o = s.objects.find((x) => x.id === m.id);
               if (o) o.position = [m.x, m.y];
             }
           })}
         @color-object=${(e: CustomEvent<{ id: string; color: string }>) =>
-          this.mutate(`color:${e.detail.id}`, (_d, s) => {
+          this.mutate('', (_d, s) => {
             const o = s.objects.find((x) => x.id === e.detail.id);
             if (o) o.color = e.detail.color;
           })}
@@ -1967,7 +1976,8 @@ export class EditorView extends LitElement {
         @clip-trim=${(e: CustomEvent<{ id: string; trim: number; key: string }>) => this.trimClip(e.detail.id, e.detail.trim, e.detail.key)}
         @delete-clip=${(e: CustomEvent<{ id: string }>) => this.deleteClip(e.detail.id)}
         @edit=${(e: CustomEvent<DocEdit>) => this.mutate(e.detail.key, e.detail.fn)}
-        @latex-input=${(e: CustomEvent<{ objectId: string; value: string }>) => this.onLatexInput(e.detail.objectId, e.detail.value)}
+        @latex-input=${(e: CustomEvent<{ objectId: string; value: string; step?: boolean }>) =>
+          this.onLatexInput(e.detail.objectId, e.detail.value, e.detail.step)}
         @select=${(e: CustomEvent<Selection>) => (this.selection = e.detail)}
         @add-effect=${(e: CustomEvent<{ objectId: string; effect: string }>) => this.addEffect(e.detail.objectId, e.detail.effect)}
         @delete-objects=${(e: CustomEvent<{ ids: string[] }>) => this.deleteObjects(e.detail.ids)}

@@ -87,6 +87,9 @@ export function shiftRange(coords: number[], limit: number): [number, number] {
 }
 export const TEXT_WIDTH_MIN = 1;
 export const TEXT_WIDTH_MAX = 14;
+export const MAX_SLIDES = 100;
+export const MAX_OBJECTS = 50; // per slide, like the two below
+export const MAX_ITEMS = 200;
 export const MAX_AUDIO_CLIPS = 20;
 export const MAX_SLIDE_SECONDS = 600;
 export const MIN_DURATION = 0.1;
@@ -295,9 +298,10 @@ export function newItem(slide: Slide, objectId: string, effect: string, at: numb
   const from = transformInto(slide, objectId);
   const after = items.reduce((m, a) => Math.max(m, a.start + a.duration), from ? from.start + from.duration : 0);
   const role = EFFECTS[effect];
-  const start = roundTime(Math.max(after, at)); // at the playhead, or after the object's last effect
   // Drawing a figure in code order takes longer, at a steady pen speed.
   const duration = effect === 'DrawInOrder' ? 4 : role === 'emphasis' ? 1 : 1.5;
+  // At the playhead (early enough to fit in the slide), or after the object's last effect.
+  const start = roundTime(Math.max(after, Math.min(at, MAX_SLIDE_SECONDS - duration)));
   const easing = effect === 'DrawInOrder' ? 'linear' : 'smooth';
   const params: TimelineItem['params'] = { shift: 'none' };
   // The caller sets params.into with setTransformInto, which also removes that object's entrance.
